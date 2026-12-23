@@ -1,0 +1,3034 @@
+#!/usr/bin/env bash
+# LIFEOS — "Your life. Organized. One step at a time."
+# Complete Phase 1 source installer
+# Usage:  mkdir lifeos && cd lifeos && bash /path/to/lifeos-setup.sh
+# Then:   npx expo install --fix && npx expo-doctor && npx expo run:android
+
+set -e
+mkdir -p app/'(tabs)' app/task app/goal src/db src/domain src/ai src/store src/ui
+
+# ─────────────── CONFIG ───────────────
+
+cat > package.json << 'EOF'
+{
+  "name": "lifeos",
+  "version": "1.0.0",
+  "main": "expo-router/entry",
+  "private": true,
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@expo/vector-icons": "^15.0.3",
+    "expo": "~58.0.0",
+    "expo-constants": "~58.0.0",
+    "expo-file-system": "~58.0.0",
+    "expo-font": "~58.0.0",
+    "expo-linking": "~58.0.0",
+    "expo-router": "~58.0.0",
+    "expo-secure-store": "~58.0.0",
+    "expo-sharing": "~58.0.0",
+    "expo-sqlite": "~58.0.0",
+    "expo-status-bar": "~58.0.0",
+    "react": "19.3.0",
+    "react-native": "0.88.0",
+    "react-native-safe-area-context": "~5.6.0",
+    "react-native-screens": "~4.30.1",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~5.9.0"
+  }
+}
+EOF
+
+cat > app.json << 'EOF'
+{
+  "expo": {
+    "name": "LIFEOS",
+    "slug": "lifeos",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "lifeos",
+    "userInterfaceStyle": "automatic",
+    "android": { "package": "com.lifeos.app", "edgeToEdgeEnabled": true },
+    "plugins": ["expo-router"],
+    "experiments": { "typedRoutes": false }
+  }
+}
+EOF
+
+cat > tsconfig.json << 'EOF'
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "baseUrl": ".",
+    "paths": { "@/*": ["src/*"] }
+  },
+  "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"]
+}
+EOF
+
+cat > babel.config.js << 'EOF'
+module.exports = function (api) {
+  api.cache(true);
+  return { presets: ['babel-preset-expo'] };
+};
+EOF
+
+# ─────────────── src/types.ts ───────────────
+
+cat > src/types.ts << 'EOF'
+export type ID = string;
+export type ISODate = string;
+export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+export type ShiftType = 'morning' | 'evening' | 'night' | 'split' | 'off';
+export interface ShiftSegment { start: string; end: string; }
+export interface ShiftDay { type: ShiftType; segments: ShiftSegment[]; }
+export type ShiftPattern = Record<Weekday, ShiftDay>;
+export type TaskStatus = 'inbox' | 'active' | 'done' | 'archived';
+export type GoalDomain = 'career' | 'finance' | 'health' | 'learning' | 'business' | 'life';
+export type GoalHorizon = '30d' | '90d' | '1y';
+export type GoalStatus = 'active' | 'paused' | 'completed' | 'later';
+export type RoutineCategory = 'sleep' | 'meal' | 'hydration' | 'exercise' | 'learning' | 'admin' | 'winddown';
+export type RoutineAnchor = 'wake' | 'work_start' | 'work_end' | 'bed';
+export type NoteKind = 'idea' | 'reference' | 'concern' | 'question';
+
+export interface Profile {
+  id: 1; name: string; role: string; careerGoal: string; interests: string[];
+  currency: string; wakeTime: string; bedTime: string; shiftPattern: ShiftPattern;
+  aiContextConsent: boolean; createdAt: string; updatedAt: string;
+}
+export interface Task {
+  id: ID; title: string; notes: string; status: TaskStatus;
+  priority: 1 | 2 | 3 | null; dueDate: ISODate | null; scheduledFor: ISODate | null;
+  isPriority: boolean; goalId: ID | null; category: string; tags: string[];
+  isRecurring: boolean; recurrence: string | null; reminderAt: string | null;
+  createdAt: string; updatedAt: string; completedAt: string | null;
+}
+export interface Goal {
+  id: ID; title: string; description: string; domain: GoalDomain;
+  horizon: GoalHorizon; status: GoalStatus; progress: number;
+  targetDate: ISODate | null; reviewDate: ISODate | null;
+  createdAt: string; updatedAt: string;
+}
+export interface Milestone {
+  id: ID; goalId: ID; title: string; done: boolean;
+  dueDate: ISODate | null; createdAt: string;
+}
+export interface Routine {
+  id: ID; title: string; category: RoutineCategory; anchor: RoutineAnchor;
+  offsetMinutes: number; durationMinutes: number; days: Weekday[];
+  isMinimum: boolean; active: boolean; createdAt: string;
+}
+export interface RoutineLog { id: ID; routineId: ID; date: ISODate; done: boolean; createdAt: string; }
+export interface Note {
+  id: ID; title: string; body: string; kind: NoteKind;
+  tags: string[]; createdAt: string; updatedAt: string;
+}
+export interface ChatMessage { id: ID; role: 'user' | 'assistant'; content: string; createdAt: string; }
+export interface Review {
+  id: ID; weekStart: ISODate; wins: string; challenges: string;
+  lessons: string; nextPriorities: string[]; summary: string; createdAt: string;
+}
+export interface AppSettings { aiProvider: 'local' | 'openai'; aiModel: string; }
+export interface CompanionContext {
+  name: string; date: ISODate; shiftLabel: string; priorities: string[];
+  activeGoals: { title: string; progress: number }[];
+  inboxCount: number; routinesDue: number; routinesDone: number;
+}
+EOF
+
+# ─────────────── src/domain ───────────────
+
+cat > src/domain/dates.ts << 'EOF'
+import type { Weekday } from '@/types';
+export const WEEKDAYS: Weekday[] = ['mon','tue','wed','thu','fri','sat','sun'];
+export const WEEKDAY_LABELS: Record<Weekday, string> = {
+  mon:'Monday', tue:'Tuesday', wed:'Wednesday', thu:'Thursday',
+  fri:'Friday', sat:'Saturday', sun:'Sunday',
+};
+export function toISODate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth()+1).padStart(2,'0');
+  const d = String(date.getDate()).padStart(2,'0');
+  return `${y}-${m}-${d}`;
+}
+export const todayISO = () => toISODate(new Date());
+export const nowISO = () => new Date().toISOString();
+export function addDaysISO(date: string, days: number): string {
+  const d = new Date(`${date}T12:00:00`);
+  d.setDate(d.getDate()+days);
+  return toISODate(d);
+}
+export function formatDateLong(date: string): string {
+  return new Date(`${date}T12:00:00`).toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'});
+}
+export function formatDateShort(date: string): string {
+  return new Date(`${date}T12:00:00`).toLocaleDateString(undefined,{day:'numeric',month:'short'});
+}
+export function weekStartISO(date = todayISO()): string {
+  const d = new Date(`${date}T12:00:00`);
+  const day = d.getDay();
+  const diff = (day === 0 ? -6 : 1) - day;
+  d.setDate(d.getDate()+diff);
+  return toISODate(d);
+}
+export function weekDates(start: string): string[] {
+  return Array.from({length:7},(_,i)=>addDaysISO(start,i));
+}
+export function greetingForHour(hour = new Date().getHours()): string {
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+export function newId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`;
+}
+EOF
+
+cat > src/domain/shifts.ts << 'EOF'
+import type { Profile, Routine, ShiftDay, ShiftPattern, ShiftSegment, ShiftType, Weekday } from '@/types';
+import { WEEKDAYS } from './dates';
+
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+export const validateTime = (v: string) => TIME_RE.test(v);
+export function timeToMinutes(value: string): number {
+  const [h,m] = value.split(':').map(Number);
+  return h*60 + (m||0);
+}
+export function minutesToTime(total: number): string {
+  const m = ((total % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
+}
+const DEFAULT_SEGMENTS: Record<ShiftType, ShiftSegment[]> = {
+  morning: [{ start:'08:00', end:'16:00' }],
+  evening: [{ start:'16:00', end:'00:00' }],
+  night:   [{ start:'22:00', end:'06:00' }],
+  split:   [{ start:'11:00', end:'15:00' }, { start:'18:00', end:'23:00' }],
+  off:     [],
+};
+export function defaultShiftDay(type: ShiftType): ShiftDay {
+  return { type, segments: DEFAULT_SEGMENTS[type].map(s=>({...s})) };
+}
+export function defaultShiftPattern(type: ShiftType): ShiftPattern {
+  return WEEKDAYS.reduce((acc,day)=>{ acc[day] = defaultShiftDay(type); return acc; }, {} as ShiftPattern);
+}
+export function getShiftForDate(profile: Profile, date: string, overrides: Record<string, ShiftDay>): ShiftDay {
+  const override = overrides[date];
+  if (override) return override;
+  const key = new Date(`${date}T12:00:00`).getDay();
+  const wd = (['sun','mon','tue','wed','thu','fri','sat'] as Weekday[])[key];
+  return profile.shiftPattern[wd] ?? { type:'off', segments:[] };
+}
+const segStart = (s: ShiftSegment) => timeToMinutes(s.start);
+const segEnd = (s: ShiftSegment) => {
+  const a = timeToMinutes(s.start), b = timeToMinutes(s.end);
+  return b <= a ? b + 1440 : b;
+};
+export function workStartMinutes(day: ShiftDay): number | null {
+  if (day.type === 'off' || day.segments.length === 0) return null;
+  return segStart(day.segments[0]);
+}
+export function workEndMinutes(day: ShiftDay): number | null {
+  if (day.type === 'off' || day.segments.length === 0) return null;
+  return segEnd(day.segments[day.segments.length-1]);
+}
+export function shiftTimeRange(day: ShiftDay): string {
+  if (day.segments.length === 0) return '';
+  return `${day.segments[0].start}–${day.segments[day.segments.length-1].end}`;
+}
+export function shiftLabel(day: ShiftDay): string {
+  switch (day.type) {
+    case 'morning': return 'Morning shift';
+    case 'evening': return 'Evening shift';
+    case 'night':   return 'Night shift';
+    case 'split':   return 'Split shift';
+    default:        return 'Day off';
+  }
+}
+export function anchorMinutes(anchor: Routine['anchor'], profile: Profile, day: ShiftDay): number | null {
+  if (anchor === 'wake') return timeToMinutes(profile.wakeTime);
+  if (anchor === 'bed') {
+    const bed = timeToMinutes(profile.bedTime);
+    const wake = timeToMinutes(profile.wakeTime);
+    return bed < wake ? bed + 1440 : bed;
+  }
+  const start = workStartMinutes(day), end = workEndMinutes(day);
+  if (start === null || end === null) return null;
+  return anchor === 'work_start' ? start : end;
+}
+export interface ScheduledRoutine { routine: Routine; time: string; minutes: number; }
+export function routinesForDate(routines: Routine[], profile: Profile, overrides: Record<string, ShiftDay>, date: string): ScheduledRoutine[] {
+  const day = getShiftForDate(profile, date, overrides);
+  const wdKey = new Date(`${date}T12:00:00`).getDay();
+  const weekday = (['sun','mon','tue','wed','thu','fri','sat'] as Weekday[])[wdKey];
+  return routines
+    .filter(r => r.active && r.days.includes(weekday))
+    .map(r => {
+      const base = anchorMinutes(r.anchor, profile, day);
+      if (base === null) return null;
+      const total = base + r.offsetMinutes;
+      return { routine: r, time: minutesToTime(total), minutes: ((total%1440)+1440)%1440 };
+    })
+    .filter((v): v is ScheduledRoutine => v !== null)
+    .sort((a,b) => a.minutes - b.minutes);
+}
+EOF
+
+cat > src/domain/defaults.ts << 'EOF'
+import type { Routine } from '@/types';
+import { WEEKDAYS } from './dates';
+export type DefaultRoutine = Omit<Routine, 'id' | 'createdAt'>;
+export const DEFAULT_ROUTINES: DefaultRoutine[] = [
+  { title:'Drink water', category:'hydration', anchor:'wake', offsetMinutes:5, durationMinutes:2, days:WEEKDAYS, isMinimum:true, active:true },
+  { title:'10-minute plan', category:'admin', anchor:'wake', offsetMinutes:15, durationMinutes:10, days:WEEKDAYS, isMinimum:true, active:true },
+  { title:'Breakfast', category:'meal', anchor:'wake', offsetMinutes:45, durationMinutes:20, days:WEEKDAYS, isMinimum:false, active:true },
+  { title:'Pre-shift reset', category:'admin', anchor:'work_start', offsetMinutes:-15, durationMinutes:5, days:WEEKDAYS, isMinimum:true, active:true },
+  { title:'Hydrate on shift', category:'hydration', anchor:'work_start', offsetMinutes:120, durationMinutes:2, days:WEEKDAYS, isMinimum:false, active:true },
+  { title:'Learning micro-session', category:'learning', anchor:'work_start', offsetMinutes:240, durationMinutes:15, days:WEEKDAYS, isMinimum:false, active:true },
+  { title:'Walk or stretch', category:'exercise', anchor:'work_end', offsetMinutes:20, durationMinutes:20, days:WEEKDAYS, isMinimum:true, active:true },
+  { title:'Wind down', category:'winddown', anchor:'bed', offsetMinutes:-60, durationMinutes:30, days:WEEKDAYS, isMinimum:true, active:true },
+  { title:'Lights out', category:'sleep', anchor:'bed', offsetMinutes:0, durationMinutes:0, days:WEEKDAYS, isMinimum:true, active:true },
+];
+EOF
+
+cat > src/domain/briefing.ts << 'EOF'
+import type { CompanionContext, Goal, Profile, Routine, RoutineLog, ShiftDay, Task } from '@/types';
+import { addDaysISO, greetingForHour, todayISO, weekDates, weekStartISO } from './dates';
+import { getShiftForDate, routinesForDate, shiftLabel, shiftTimeRange } from './shifts';
+
+interface BriefingInput {
+  profile: Profile; tasks: Task[]; goals: Goal[]; routines: Routine[];
+  logs: RoutineLog[]; overrides: Record<string, ShiftDay>; date?: string;
+}
+
+export function buildDailyBriefing(input: BriefingInput): string {
+  const { profile, tasks, goals, routines, logs, overrides } = input;
+  const date = input.date ?? todayISO();
+  const day = getShiftForDate(profile, date, overrides);
+  const priorities = tasks.filter(t => t.isPriority && t.scheduledFor === date && t.status !== 'done' && t.status !== 'archived').slice(0,3);
+  const scheduled = routinesForDate(routines, profile, overrides, date);
+  const doneIds = new Set(logs.filter(l => l.date === date && l.done).map(l => l.routineId));
+  const doneCount = scheduled.filter(s => doneIds.has(s.routine.id)).length;
+  const activeGoals = goals.filter(g => g.status === 'active');
+  const lines: string[] = [`${greetingForHour()}, ${profile.name.split(' ')[0] || 'there'}.`];
+  if (day.type === 'off') lines.push('Today is a day off.');
+  else lines.push(`Today is a ${shiftLabel(day).toLowerCase()}${day.segments.length ? ` (${shiftTimeRange(day)})` : ''}.`);
+  if (priorities.length === 0) lines.push('No priorities are locked in yet — choose up to three.');
+  else lines.push(`Your priorities: ${priorities.map(t=>t.title).join('; ')}.`);
+  lines.push(`${doneCount} of ${scheduled.length} routines complete.`);
+  if (activeGoals.length > 0) lines.push(`${activeGoals.length} active goal${activeGoals.length===1?'':'s'} — keep the next step small.`);
+  return lines.join(' ');
+}
+
+interface WeeklySummaryInput {
+  profile: Profile; tasks: Task[]; goals: Goal[]; routines: Routine[];
+  logs: RoutineLog[]; overrides: Record<string, ShiftDay>;
+  weekStart?: string; nextPriorities?: string[];
+}
+
+export function buildWeeklySummary(input: WeeklySummaryInput): string {
+  const { profile, tasks, goals, routines, logs, overrides, nextPriorities = [] } = input;
+  const weekStart = input.weekStart ?? weekStartISO();
+  const weekEnd = addDaysISO(weekStart, 6);
+  const dates = weekDates(weekStart);
+  const completed = tasks.filter(t => t.completedAt && t.completedAt.slice(0,10) >= weekStart && t.completedAt.slice(0,10) <= weekEnd);
+  let due = 0, done = 0;
+  for (const date of dates) {
+    const scheduled = routinesForDate(routines, profile, overrides, date);
+    due += scheduled.length;
+    done += scheduled.filter(s => logs.some(l => l.routineId === s.routine.id && l.date === date && l.done)).length;
+  }
+  const routinePercent = due === 0 ? 0 : Math.round((done/due)*100);
+  const activeGoals = goals.filter(g => g.status === 'active').length;
+  const inbox = tasks.filter(t => t.status === 'inbox').length;
+  const overdue = tasks.filter(t => t.dueDate && t.dueDate < weekStart && t.status !== 'done' && t.status !== 'archived').length;
+  const parts: string[] = [`This week: ${completed.length} task${completed.length===1?'':'s'} completed, ${routinePercent}% of routines kept, ${activeGoals} active goal${activeGoals===1?'':'s'}.`];
+  if (inbox > 0) parts.push(`The inbox holds ${inbox} item${inbox===1?'':'s'}.`);
+  if (overdue > 0) parts.push(`${overdue} task${overdue===1?'':'s'} overdue — pick one to reschedule or delete.`);
+  const clean = nextPriorities.filter(v => v.trim());
+  if (clean.length > 0) parts.push(`Next week's focus: ${clean.join('; ')}.`);
+  return parts.join(' ');
+}
+
+export function buildCompanionContext(input: BriefingInput): CompanionContext {
+  const { profile, tasks, goals, routines, logs, overrides } = input;
+  const date = input.date ?? todayISO();
+  const day = getShiftForDate(profile, date, overrides);
+  const scheduled = routinesForDate(routines, profile, overrides, date);
+  const doneIds = new Set(logs.filter(l => l.date === date && l.done).map(l => l.routineId));
+  return {
+    name: profile.name, date, shiftLabel: shiftLabel(day),
+    priorities: tasks.filter(t => t.isPriority && t.scheduledFor === date && t.status !== 'done' && t.status !== 'archived').slice(0,3).map(t=>t.title),
+    activeGoals: goals.filter(g => g.status === 'active').map(g => ({ title: g.title, progress: g.progress })),
+    inboxCount: tasks.filter(t => t.status === 'inbox').length,
+    routinesDue: scheduled.length,
+    routinesDone: scheduled.filter(s => doneIds.has(s.routine.id)).length,
+  };
+}
+EOF
+
+# ─────────────── src/db ───────────────
+
+cat > src/db/migrations.ts << 'EOF'
+export const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE IF NOT EXISTS profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    careerGoal TEXT NOT NULL DEFAULT '',
+    interests TEXT NOT NULL DEFAULT '[]',
+    currency TEXT NOT NULL DEFAULT 'INR',
+    wakeTime TEXT NOT NULL DEFAULT '07:00',
+    bedTime TEXT NOT NULL DEFAULT '23:00',
+    shiftPattern TEXT NOT NULL,
+    aiContextConsent INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS goals (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    domain TEXT NOT NULL DEFAULT 'life',
+    horizon TEXT NOT NULL DEFAULT '90d',
+    status TEXT NOT NULL DEFAULT 'active',
+    progress INTEGER NOT NULL DEFAULT 0,
+    targetDate TEXT,
+    reviewDate TEXT,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'inbox',
+    priority INTEGER,
+    dueDate TEXT,
+    scheduledFor TEXT,
+    isPriority INTEGER NOT NULL DEFAULT 0,
+    goalId TEXT,
+    category TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    isRecurring INTEGER NOT NULL DEFAULT 0,
+    recurrence TEXT,
+    reminderAt TEXT,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    completedAt TEXT,
+    FOREIGN KEY (goalId) REFERENCES goals(id) ON DELETE SET NULL
+  );
+  CREATE TABLE IF NOT EXISTS milestones (
+    id TEXT PRIMARY KEY NOT NULL,
+    goalId TEXT NOT NULL,
+    title TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    dueDate TEXT,
+    createdAt TEXT NOT NULL,
+    FOREIGN KEY (goalId) REFERENCES goals(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS routines (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'admin',
+    anchor TEXT NOT NULL DEFAULT 'wake',
+    offsetMinutes INTEGER NOT NULL DEFAULT 0,
+    durationMinutes INTEGER NOT NULL DEFAULT 0,
+    days TEXT NOT NULL DEFAULT '[]',
+    isMinimum INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    createdAt TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS routineLogs (
+    id TEXT PRIMARY KEY NOT NULL,
+    routineId TEXT NOT NULL,
+    date TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 1,
+    createdAt TEXT NOT NULL,
+    UNIQUE (routineId, date),
+    FOREIGN KEY (routineId) REFERENCES routines(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'idea',
+    tags TEXT NOT NULL DEFAULT '[]',
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    createdAt TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS reviews (
+    id TEXT PRIMARY KEY NOT NULL,
+    weekStart TEXT NOT NULL,
+    wins TEXT NOT NULL DEFAULT '',
+    challenges TEXT NOT NULL DEFAULT '',
+    lessons TEXT NOT NULL DEFAULT '',
+    nextPriorities TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    createdAt TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+  CREATE INDEX IF NOT EXISTS idx_tasks_dueDate ON tasks(dueDate);
+  CREATE INDEX IF NOT EXISTS idx_routineLogs_date ON routineLogs(date);
+  CREATE INDEX IF NOT EXISTS idx_messages_createdAt ON messages(createdAt);
+  `,
+];
+EOF
+
+cat > src/db/client.ts << 'EOF'
+import * as SQLite from 'expo-sqlite';
+import { MIGRATIONS } from './migrations';
+
+let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+
+export function getDb(): Promise<SQLite.SQLiteDatabase> {
+  if (!dbPromise) {
+    dbPromise = openDatabase().catch((error) => { dbPromise = null; throw error; });
+  }
+  return dbPromise;
+}
+
+async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
+  const db = await SQLite.openDatabaseAsync('lifeos.db');
+  await db.execAsync('PRAGMA journal_mode = WAL;');
+  await db.execAsync('PRAGMA foreign_keys = ON;');
+  const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  let version = row?.user_version ?? 0;
+  while (version < MIGRATIONS.length) {
+    await db.execAsync(MIGRATIONS[version]);
+    version += 1;
+    await db.execAsync(`PRAGMA user_version = ${version};`);
+  }
+  return db;
+}
+EOF
+
+cat > src/db/mappers.ts << 'EOF'
+import type { ChatMessage, Goal, GoalDomain, GoalHorizon, GoalStatus, Milestone, Note, NoteKind, Profile, Review, Routine, RoutineAnchor, RoutineCategory, RoutineLog, ShiftDay, ShiftPattern, ShiftSegment, ShiftType, Task, TaskStatus, Weekday } from '@/types';
+import { WEEKDAYS } from '@/domain/dates';
+import { defaultShiftPattern } from '@/domain/shifts';
+
+const asString = (v: unknown, fb = ''): string => typeof v === 'string' ? v : fb;
+const asNumber = (v: unknown, fb = 0): number => typeof v === 'number' ? v : fb;
+const asBool = (v: unknown): boolean => v === 1 || v === true;
+function parseArray<T>(v: unknown): T[] {
+  if (typeof v !== 'string') return [];
+  try { const p = JSON.parse(v); return Array.isArray(p) ? p as T[] : []; } catch { return []; }
+}
+function oneOf<T extends string>(v: unknown, allowed: readonly T[], fb: T): T {
+  return allowed.includes(v as T) ? v as T : fb;
+}
+const SHIFT_TYPES: ShiftType[] = ['morning','evening','night','split','off'];
+function mapShiftDay(v: unknown): ShiftDay {
+  if (!v || typeof v !== 'object') return { type:'off', segments:[] };
+  const raw = v as Partial<ShiftDay>;
+  const type = oneOf(raw.type, SHIFT_TYPES, 'off');
+  const segments: ShiftSegment[] = Array.isArray(raw.segments)
+    ? raw.segments.filter((s): s is ShiftSegment => !!s && typeof s.start === 'string' && typeof s.end === 'string').map(s => ({ start:s.start, end:s.end }))
+    : [];
+  return { type, segments };
+}
+export function mapShiftPattern(raw: unknown): ShiftPattern {
+  let obj: Record<string, unknown> = {};
+  if (typeof raw === 'string') { try { const p = JSON.parse(raw); if (p && typeof p === 'object') obj = p; } catch {} }
+  else if (raw && typeof raw === 'object') obj = raw as Record<string, unknown>;
+  return WEEKDAYS.reduce((acc, day) => { acc[day] = mapShiftDay(obj[day]); return acc; }, {} as ShiftPattern);
+}
+export function mapProfile(row: any): Profile {
+  return {
+    id: 1, name: asString(row.name), role: asString(row.role), careerGoal: asString(row.careerGoal),
+    interests: parseArray<string>(row.interests), currency: asString(row.currency, 'INR'),
+    wakeTime: asString(row.wakeTime, '07:00'), bedTime: asString(row.bedTime, '23:00'),
+    shiftPattern: mapShiftPattern(row.shiftPattern), aiContextConsent: asBool(row.aiContextConsent),
+    createdAt: asString(row.createdAt), updatedAt: asString(row.updatedAt),
+  };
+}
+const TASK_STATUSES: TaskStatus[] = ['inbox','active','done','archived'];
+const mapPriority = (v: unknown): 1|2|3|null => { const n = Number(v); return n===1||n===2||n===3 ? n : null; };
+export function mapTask(row: any): Task {
+  return {
+    id: asString(row.id), title: asString(row.title), notes: asString(row.notes),
+    status: oneOf(row.status, TASK_STATUSES, 'inbox'), priority: mapPriority(row.priority),
+    dueDate: typeof row.dueDate === 'string' ? row.dueDate : null,
+    scheduledFor: typeof row.scheduledFor === 'string' ? row.scheduledFor : null,
+    isPriority: asBool(row.isPriority), goalId: typeof row.goalId === 'string' ? row.goalId : null,
+    category: asString(row.category), tags: parseArray<string>(row.tags),
+    isRecurring: asBool(row.isRecurring), recurrence: typeof row.recurrence === 'string' ? row.recurrence : null,
+    reminderAt: typeof row.reminderAt === 'string' ? row.reminderAt : null,
+    createdAt: asString(row.createdAt), updatedAt: asString(row.updatedAt),
+    completedAt: typeof row.completedAt === 'string' ? row.completedAt : null,
+  };
+}
+const GOAL_DOMAINS: GoalDomain[] = ['career','finance','health','learning','business','life'];
+const GOAL_HORIZONS: GoalHorizon[] = ['30d','90d','1y'];
+const GOAL_STATUSES: GoalStatus[] = ['active','paused','completed','later'];
+export function mapGoal(row: any): Goal {
+  return {
+    id: asString(row.id), title: asString(row.title), description: asString(row.description),
+    domain: oneOf(row.domain, GOAL_DOMAINS, 'life'), horizon: oneOf(row.horizon, GOAL_HORIZONS, '90d'),
+    status: oneOf(row.status, GOAL_STATUSES, 'active'), progress: Math.max(0, Math.min(100, asNumber(row.progress))),
+    targetDate: typeof row.targetDate === 'string' ? row.targetDate : null,
+    reviewDate: typeof row.reviewDate === 'string' ? row.reviewDate : null,
+    createdAt: asString(row.createdAt), updatedAt: asString(row.updatedAt),
+  };
+}
+export function mapMilestone(row: any): Milestone {
+  return { id: asString(row.id), goalId: asString(row.goalId), title: asString(row.title), done: asBool(row.done), dueDate: typeof row.dueDate === 'string' ? row.dueDate : null, createdAt: asString(row.createdAt) };
+}
+const ROUTINE_CATEGORIES: RoutineCategory[] = ['sleep','meal','hydration','exercise','learning','admin','winddown'];
+const ROUTINE_ANCHORS: RoutineAnchor[] = ['wake','work_start','work_end','bed'];
+export function mapRoutine(row: any): Routine {
+  return {
+    id: asString(row.id), title: asString(row.title),
+    category: oneOf(row.category, ROUTINE_CATEGORIES, 'admin'),
+    anchor: oneOf(row.anchor, ROUTINE_ANCHORS, 'wake'),
+    offsetMinutes: asNumber(row.offsetMinutes), durationMinutes: asNumber(row.durationMinutes),
+    days: parseArray<Weekday>(row.days), isMinimum: asBool(row.isMinimum),
+    active: asBool(row.active), createdAt: asString(row.createdAt),
+  };
+}
+export function mapRoutineLog(row: any): RoutineLog {
+  return { id: asString(row.id), routineId: asString(row.routineId), date: asString(row.date), done: asBool(row.done), createdAt: asString(row.createdAt) };
+}
+const NOTE_KINDS: NoteKind[] = ['idea','reference','concern','question'];
+export function mapNote(row: any): Note {
+  return { id: asString(row.id), title: asString(row.title), body: asString(row.body), kind: oneOf(row.kind, NOTE_KINDS, 'idea'), tags: parseArray<string>(row.tags), createdAt: asString(row.createdAt), updatedAt: asString(row.updatedAt) };
+}
+export function mapMessage(row: any): ChatMessage {
+  return { id: asString(row.id), role: row.role === 'user' ? 'user' : 'assistant', content: asString(row.content), createdAt: asString(row.createdAt) };
+}
+export function mapReview(row: any): Review {
+  return { id: asString(row.id), weekStart: asString(row.weekStart), wins: asString(row.wins), challenges: asString(row.challenges), lessons: asString(row.lessons), nextPriorities: parseArray<string>(row.nextPriorities), summary: asString(row.summary), createdAt: asString(row.createdAt) };
+}
+export { defaultShiftPattern };
+EOF
+
+cat > src/db/repositories.ts << 'EOF'
+import { getDb } from './client';
+import { mapGoal, mapMessage, mapMilestone, mapNote, mapProfile, mapReview, mapRoutine, mapRoutineLog, mapTask } from './mappers';
+import type { ChatMessage, Goal, Milestone, Note, Profile, Review, Routine, RoutineLog, Task } from '@/types';
+
+export const profileRepo = {
+  async get(): Promise<Profile | null> {
+    const db = await getDb();
+    const row = await db.getFirstAsync<any>('SELECT * FROM profile WHERE id = 1');
+    return row ? mapProfile(row) : null;
+  },
+  async save(p: Profile): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT INTO profile (id, name, role, careerGoal, interests, currency, wakeTime, bedTime, shiftPattern, aiContextConsent, createdAt, updatedAt)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name=excluded.name, role=excluded.role, careerGoal=excluded.careerGoal, interests=excluded.interests, currency=excluded.currency, wakeTime=excluded.wakeTime, bedTime=excluded.bedTime, shiftPattern=excluded.shiftPattern, aiContextConsent=excluded.aiContextConsent, updatedAt=excluded.updatedAt`,
+      p.name, p.role, p.careerGoal, JSON.stringify(p.interests), p.currency, p.wakeTime, p.bedTime,
+      JSON.stringify(p.shiftPattern), p.aiContextConsent ? 1 : 0, p.createdAt, p.updatedAt
+    );
+  },
+};
+export const taskRepo = {
+  async list(): Promise<Task[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM tasks ORDER BY createdAt DESC');
+    return rows.map(mapTask);
+  },
+  async insert(t: Task): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT INTO tasks (id, title, notes, status, priority, dueDate, scheduledFor, isPriority, goalId, category, tags, isRecurring, recurrence, reminderAt, createdAt, updatedAt, completedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      t.id, t.title, t.notes, t.status, t.priority, t.dueDate, t.scheduledFor, t.isPriority ? 1 : 0,
+      t.goalId, t.category, JSON.stringify(t.tags), t.isRecurring ? 1 : 0, t.recurrence, t.reminderAt,
+      t.createdAt, t.updatedAt, t.completedAt
+    );
+  },
+  async update(t: Task): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(
+      `UPDATE tasks SET title=?, notes=?, status=?, priority=?, dueDate=?, scheduledFor=?, isPriority=?, goalId=?, category=?, tags=?, isRecurring=?, recurrence=?, reminderAt=?, updatedAt=?, completedAt=? WHERE id=?`,
+      t.title, t.notes, t.status, t.priority, t.dueDate, t.scheduledFor, t.isPriority ? 1 : 0,
+      t.goalId, t.category, JSON.stringify(t.tags), t.isRecurring ? 1 : 0, t.recurrence, t.reminderAt,
+      t.updatedAt, t.completedAt, t.id
+    );
+  },
+  async remove(id: string): Promise<void> {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM tasks WHERE id = ?', id);
+  },
+};
+export const goalRepo = {
+  async list(): Promise<Goal[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM goals ORDER BY createdAt DESC');
+    return rows.map(mapGoal);
+  },
+  async insert(g: Goal): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT INTO goals (id, title, description, domain, horizon, status, progress, targetDate, reviewDate, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      g.id, g.title, g.description, g.domain, g.horizon, g.status, g.progress, g.targetDate, g.reviewDate, g.createdAt, g.updatedAt
+    );
+  },
+  async update(g: Goal): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(
+      `UPDATE goals SET title=?, description=?, domain=?, horizon=?, status=?, progress=?, targetDate=?, reviewDate=?, updatedAt=? WHERE id=?`,
+      g.title, g.description, g.domain, g.horizon, g.status, g.progress, g.targetDate, g.reviewDate, g.updatedAt, g.id
+    );
+  },
+  async remove(id: string): Promise<void> {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM goals WHERE id = ?', id);
+  },
+};
+export const milestoneRepo = {
+  async list(): Promise<Milestone[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM milestones ORDER BY createdAt ASC');
+    return rows.map(mapMilestone);
+  },
+  async insert(m: Milestone): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(`INSERT INTO milestones (id, goalId, title, done, dueDate, createdAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      m.id, m.goalId, m.title, m.done ? 1 : 0, m.dueDate, m.createdAt);
+  },
+  async update(m: Milestone): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(`UPDATE milestones SET title=?, done=?, dueDate=? WHERE id=?`, m.title, m.done ? 1 : 0, m.dueDate, m.id);
+  },
+  async remove(id: string): Promise<void> {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM milestones WHERE id = ?', id);
+  },
+};
+export const routineRepo = {
+  async list(): Promise<Routine[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM routines ORDER BY createdAt ASC');
+    return rows.map(mapRoutine);
+  },
+  async insert(r: Routine): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT INTO routines (id, title, category, anchor, offsetMinutes, durationMinutes, days, isMinimum, active, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      r.id, r.title, r.category, r.anchor, r.offsetMinutes, r.durationMinutes, JSON.stringify(r.days), r.isMinimum ? 1 : 0, r.active ? 1 : 0, r.createdAt
+    );
+  },
+  async update(r: Routine): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(
+      `UPDATE routines SET title=?, category=?, anchor=?, offsetMinutes=?, durationMinutes=?, days=?, isMinimum=?, active=? WHERE id=?`,
+      r.title, r.category, r.anchor, r.offsetMinutes, r.durationMinutes, JSON.stringify(r.days), r.isMinimum ? 1 : 0, r.active ? 1 : 0, r.id
+    );
+  },
+  async remove(id: string): Promise<void> {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM routines WHERE id = ?', id);
+  },
+};
+export const routineLogRepo = {
+  async list(): Promise<RoutineLog[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM routineLogs ORDER BY date ASC');
+    return rows.map(mapRoutineLog);
+  },
+  async setDone(routineId: string, date: string, done: boolean): Promise<void> {
+    const db = await getDb();
+    if (done) {
+      await db.runAsync(`INSERT OR REPLACE INTO routineLogs (id, routineId, date, done, createdAt) VALUES (?, ?, ?, 1, ?)`,
+        `${routineId}:${date}`, routineId, date, new Date().toISOString());
+    } else {
+      await db.runAsync('DELETE FROM routineLogs WHERE routineId = ? AND date = ?', routineId, date);
+    }
+  },
+};
+export const noteRepo = {
+  async list(): Promise<Note[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM notes ORDER BY updatedAt DESC');
+    return rows.map(mapNote);
+  },
+  async insert(n: Note): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(`INSERT INTO notes (id, title, body, kind, tags, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      n.id, n.title, n.body, n.kind, JSON.stringify(n.tags), n.createdAt, n.updatedAt);
+  },
+  async remove(id: string): Promise<void> {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM notes WHERE id = ?', id);
+  },
+};
+export const messageRepo = {
+  async list(): Promise<ChatMessage[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM messages ORDER BY createdAt ASC');
+    return rows.map(mapMessage);
+  },
+  async insert(m: ChatMessage): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(`INSERT INTO messages (id, role, content, createdAt) VALUES (?, ?, ?, ?)`,
+      m.id, m.role, m.content, m.createdAt);
+  },
+  async clear(): Promise<void> {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM messages');
+  },
+};
+export const reviewRepo = {
+  async list(): Promise<Review[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<any>('SELECT * FROM reviews ORDER BY weekStart DESC, createdAt DESC');
+    return rows.map(mapReview);
+  },
+  async insert(r: Review): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(`INSERT INTO reviews (id, weekStart, wins, challenges, lessons, nextPriorities, summary, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      r.id, r.weekStart, r.wins, r.challenges, r.lessons, JSON.stringify(r.nextPriorities), r.summary, r.createdAt);
+  },
+};
+export const settingsRepo = {
+  async getAll(): Promise<Record<string, string>> {
+    const db = await getDb();
+    const rows = await db.getAllAsync<{ key: string; value: string }>('SELECT key, value FROM settings');
+    return Object.fromEntries(rows.map(r => [r.key, r.value]));
+  },
+  async set(key: string, value: string): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value);
+  },
+};
+export async function deleteAllData(): Promise<void> {
+  const db = await getDb();
+  await db.execAsync(`
+    DELETE FROM milestones; DELETE FROM tasks; DELETE FROM goals;
+    DELETE FROM routineLogs; DELETE FROM routines; DELETE FROM notes;
+    DELETE FROM messages; DELETE FROM reviews; DELETE FROM settings;
+    DELETE FROM profile;
+  `);
+}
+EOF
+
+cat > src/db/seed.ts << 'EOF'
+import { DEFAULT_ROUTINES } from '@/domain/defaults';
+import { newId, nowISO } from '@/domain/dates';
+import { routineRepo } from './repositories';
+export async function seedDefaultRoutines(): Promise<void> {
+  const existing = await routineRepo.list();
+  if (existing.length > 0) return;
+  for (const r of DEFAULT_ROUTINES) {
+    await routineRepo.insert({ ...r, id: newId(), createdAt: nowISO() });
+  }
+}
+EOF
+
+cat > src/db/export.ts << 'EOF'
+import { getDb } from './client';
+const TABLES = ['profile','goals','tasks','milestones','routines','routineLogs','notes','messages','reviews','settings'] as const;
+export async function exportAllData(): Promise<{ app: string; version: number; exportedAt: string; data: Record<string, unknown> }> {
+  const db = await getDb();
+  const data: Record<string, unknown> = {};
+  for (const table of TABLES) {
+    data[table] = await db.getAllAsync(`SELECT * FROM ${table}`);
+  }
+  return { app: 'LIFEOS', version: 1, exportedAt: new Date().toISOString(), data };
+}
+EOF
+
+# ─────────────── src/ai ───────────────
+
+cat > src/ai/types.ts << 'EOF'
+export type ChatRole = 'system' | 'user' | 'assistant';
+export interface AIChatMessage { role: ChatRole; content: string; }
+export interface SendToProviderInput {
+  input: string; history: AIChatMessage[];
+  context: import('@/types').CompanionContext | null;
+  settings: { aiProvider: 'local' | 'openai'; aiModel: string };
+  apiKey: string | null;
+}
+EOF
+
+cat > src/ai/prompt.ts << 'EOF'
+import type { CompanionContext } from '@/types';
+export const SYSTEM_PROMPT = `You are LIFEOS, the user's personal operations assistant.
+
+Your job is to reduce cognitive load, not add to it.
+
+Rules:
+- Be calm, direct and practical.
+- Never shame, guilt or over-motivate.
+- Ask at most one question at a time, and only when it is necessary.
+- When the user is overwhelmed, reduce the situation to one small next action.
+- When comparing options, use explicit criteria, name trade-offs, and separate facts from assumptions.
+- Do not invent facts, numbers, deadlines, or capabilities.
+- Do not claim to have completed actions you cannot perform.
+- Prefer a short answer. Keep replies under 160 words unless the user asks for detail.
+- If the user gives you a mess of thoughts, help sort it into: action, decision, question, or something to park.
+- If the user has not set priorities, suggest choosing no more than three.
+- If the user's plan is unrealistic, say so plainly and propose a smaller version.`;
+export function formatContext(context: CompanionContext | null): string {
+  if (!context) return '';
+  const priorities = context.priorities.length > 0 ? context.priorities.join('; ') : 'none set';
+  const goals = context.activeGoals.length > 0 ? context.activeGoals.map(g => `${g.title} (${g.progress}%)`).join('; ') : 'none';
+  return [
+    `User: ${context.name}`,
+    `Today: ${context.date}`,
+    `Shift: ${context.shiftLabel}`,
+    `Today's priorities: ${priorities}`,
+    `Active goals: ${goals}`,
+    `Inbox items: ${context.inboxCount}`,
+    `Routines: ${context.routinesDone}/${context.routinesDue} complete`,
+  ].join('\n');
+}
+EOF
+
+cat > src/ai/local.ts << 'EOF'
+import type { CompanionContext } from '@/types';
+const includesAny = (input: string, words: string[]) => words.some(w => input.includes(w));
+export function localReply(input: string, context: CompanionContext | null): string {
+  const text = input.toLowerCase().trim();
+  if (!text) return 'Tell me what is on your mind. A plan, a decision, or a mess of thoughts all work.';
+  if (includesAny(text, ['hello','hi ','hey','good morning','good evening'])) {
+    return `Hello${context?.name ? `, ${context.name.split(' ')[0]}` : ''}. What would make today feel more manageable?`;
+  }
+  if (includesAny(text, ['overwhelm','too much','stressed','anxious','panic'])) {
+    const first = context?.priorities[0];
+    return first
+      ? `Let's reduce this. The smallest next action is: "${first}" for 10 minutes. Everything else can wait. What feels heaviest right now?`
+      : "Let's reduce this. Write everything down in Capture, then pick one thing that takes under 10 minutes. You do not have to solve it all now.";
+  }
+  if (includesAny(text, ['plan','schedule','my day','today'])) {
+    if (context && context.priorities.length > 0) {
+      return `Today's priorities are: ${context.priorities.join('; ')}. Put one before work, one after work, and protect a 15-minute block for the rest. If that is too much, keep only the first one.`;
+    }
+    return 'Tell me how much time you have and when work starts or ends. I will help you choose no more than three realistic priorities.';
+  }
+  if (includesAny(text, ['goal','progress','long term'])) {
+    if (context && context.activeGoals.length > 0) {
+      return `Active goals: ${context.activeGoals.map(g => `${g.title} (${g.progress}%)`).join('; ')}. Pick one and do a 15-minute step today. Progress beats a perfect plan.`;
+    }
+    return 'No active goals are set. Add one goal you care about, then break it into a 30-day outcome and a 90-day plan.';
+  }
+  if (includesAny(text, ['task','todo','inbox','to do'])) {
+    return `The inbox has ${context?.inboxCount ?? 0} item${(context?.inboxCount ?? 0) === 1 ? '' : 's'}. Open Tasks and pick one to do today, one to schedule, and one to delete. A smaller inbox is a clearer head.`;
+  }
+  if (includesAny(text, ['decision','choose','should i','option','compare'])) {
+    return 'Send me the two options and the one criterion that matters most — time, money, energy, or long-term fit. I will compare them and separate what you know from what you are assuming.';
+  }
+  if (includesAny(text, ['routine','habit','sleep','workout','exercise'])) {
+    const progress = context ? `${context.routinesDone}/${context.routinesDue} routines complete` : 'No routine data yet';
+    return `${progress}. Do not rebuild the whole day. Pick the smallest routine that makes tomorrow easier, and do that one.`;
+  }
+  if (includesAny(text, ['thank','thanks'])) {
+    return 'Any time. Want to choose one priority for tomorrow before you close the day?';
+  }
+  return "I'm with you. Is this a task, a decision, or a thought to park? If it's a task, capture it and I will help you make the first step small.";
+}
+EOF
+
+cat > src/ai/openai.ts << 'EOF'
+import type { AIChatMessage } from './types';
+export async function chatWithOpenAI(apiKey: string, model: string, messages: AIChatMessage[]): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45000);
+  try {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type':'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model, messages, temperature: 0.4, max_tokens: 600 }),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`The AI service returned ${res.status}. ${text.slice(0,200)}`);
+    const data = JSON.parse(text) as { choices?: { message?: { content?: string } }[] };
+    const content = data.choices?.[0]?.message?.content?.trim();
+    if (!content) throw new Error('The AI service returned an empty response.');
+    return content;
+  } catch (e) {
+    if (e instanceof Error && e.name === 'AbortError') throw new Error('The request timed out. Try again.');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+EOF
+
+cat > src/ai/index.ts << 'EOF'
+import * as SecureStore from 'expo-secure-store';
+import type { SendToProviderInput } from './types';
+import { chatWithOpenAI } from './openai';
+import { localReply } from './local';
+import { SYSTEM_PROMPT, formatContext } from './prompt';
+const API_KEY_STORAGE = 'lifeos.openai.apiKey';
+export async function getApiKey(): Promise<string | null> {
+  try { return await SecureStore.getItemAsync(API_KEY_STORAGE); } catch { return null; }
+}
+export async function setApiKey(key: string): Promise<void> { await SecureStore.setItemAsync(API_KEY_STORAGE, key); }
+export async function clearApiKey(): Promise<void> {
+  try { await SecureStore.deleteItemAsync(API_KEY_STORAGE); } catch {}
+}
+export async function sendToProvider(args: SendToProviderInput): Promise<string> {
+  if (args.settings.aiProvider === 'openai') {
+    if (!args.apiKey) throw new Error('No API key is saved. Add one in Settings, or switch to the local coach.');
+    const system = `${SYSTEM_PROMPT}\n\n${formatContext(args.context)}`.trim();
+    const history = args.history.slice(-10);
+    return chatWithOpenAI(args.apiKey, args.settings.aiModel, [
+      { role:'system', content: system }, ...history, { role:'user', content: args.input },
+    ]);
+  }
+  return localReply(args.input, args.context);
+}
+EOF
+
+# ─────────────── src/store/lifeos.ts ───────────────
+
+cat > src/store/lifeos.ts << 'EOF'
+import { create } from 'zustand';
+import type { AppSettings, ChatMessage, Goal, GoalDomain, GoalHorizon, ID, Milestone, Note, NoteKind, Profile, Review, Routine, RoutineAnchor, RoutineCategory, RoutineLog, ShiftDay, ShiftPattern, Task, TaskStatus, Weekday } from '@/types';
+import { deleteAllData, goalRepo, messageRepo, milestoneRepo, noteRepo, profileRepo, reviewRepo, routineLogRepo, routineRepo, settingsRepo, taskRepo } from '@/db/repositories';
+import { seedDefaultRoutines } from '@/db/seed';
+import { buildCompanionContext, buildWeeklySummary } from '@/domain/briefing';
+import { newId, nowISO, todayISO, weekStartISO } from '@/domain/dates';
+import { clearApiKey, getApiKey, sendToProvider } from '@/ai';
+
+export interface CreateProfileInput {
+  name: string; role: string; careerGoal: string; interests: string[];
+  currency?: string; wakeTime: string; bedTime: string;
+  shiftPattern: ShiftPattern; aiContextConsent: boolean;
+}
+export interface NewTaskInput {
+  title: string; notes?: string; status?: TaskStatus; priority?: 1|2|3|null;
+  dueDate?: string|null; scheduledFor?: string|null; goalId?: string|null; category?: string;
+}
+export interface NewGoalInput {
+  title: string; description?: string; domain: GoalDomain; horizon: GoalHorizon;
+  targetDate?: string|null; status?: Goal['status'];
+}
+export interface NewRoutineInput {
+  title: string; category: RoutineCategory; anchor: RoutineAnchor;
+  offsetMinutes: number; durationMinutes: number; days: Weekday[]; isMinimum: boolean;
+}
+export interface NewNoteInput { title: string; body?: string; kind?: NoteKind; }
+export interface NewReviewInput { wins: string; challenges: string; lessons: string; nextPriorities: string[]; }
+
+interface LifeOSState {
+  hydrated: boolean; profile: Profile | null;
+  tasks: Task[]; goals: Goal[]; milestones: Milestone[];
+  routines: Routine[]; routineLogs: RoutineLog[];
+  notes: Note[]; messages: ChatMessage[]; reviews: Review[];
+  settings: AppSettings; shiftOverrides: Record<string, ShiftDay>;
+  companionBusy: boolean; error: string | null;
+}
+interface LifeOSActions {
+  hydrate: () => Promise<void>;
+  createProfile: (input: CreateProfileInput) => Promise<void>;
+  updateProfile: (patch: Partial<Profile>) => Promise<void>;
+  setDayShift: (date: string, day: ShiftDay) => Promise<void>;
+  clearDayShift: (date: string) => Promise<void>;
+  addTask: (input: NewTaskInput) => Promise<ID>;
+  updateTask: (id: ID, patch: Partial<Task>) => Promise<void>;
+  toggleTask: (id: ID) => Promise<void>;
+  setTaskPriority: (id: ID, date: string) => Promise<void>;
+  removeTaskPriority: (id: ID) => Promise<void>;
+  deleteTask: (id: ID) => Promise<void>;
+  addGoal: (input: NewGoalInput) => Promise<ID>;
+  updateGoal: (id: ID, patch: Partial<Goal>) => Promise<void>;
+  deleteGoal: (id: ID) => Promise<void>;
+  addMilestone: (goalId: ID, title: string) => Promise<void>;
+  toggleMilestone: (id: ID) => Promise<void>;
+  deleteMilestone: (id: ID) => Promise<void>;
+  toggleRoutine: (routineId: ID, date: string) => Promise<void>;
+  addRoutine: (input: NewRoutineInput) => Promise<void>;
+  deleteRoutine: (id: ID) => Promise<void>;
+  addNote: (input: NewNoteInput) => Promise<ID>;
+  deleteNote: (id: ID) => Promise<void>;
+  sendMessage: (text: string) => Promise<void>;
+  clearChat: () => Promise<void>;
+  saveReview: (input: NewReviewInput) => Promise<void>;
+  updateAISettings: (patch: Partial<AppSettings>) => Promise<void>;
+  resetAllData: () => Promise<void>;
+}
+
+const initialState: LifeOSState = {
+  hydrated: false, profile: null, tasks: [], goals: [], milestones: [],
+  routines: [], routineLogs: [], notes: [], messages: [], reviews: [],
+  settings: { aiProvider: 'local', aiModel: 'gpt-4o-mini' },
+  shiftOverrides: {}, companionBusy: false, error: null,
+};
+function contextFromState(state: LifeOSState) {
+  if (!state.profile) return null;
+  return buildCompanionContext({
+    profile: state.profile, tasks: state.tasks, goals: state.goals,
+    routines: state.routines, logs: state.routineLogs, overrides: state.shiftOverrides, date: todayISO(),
+  });
+}
+
+export const useLifeOS = create<LifeOSState & LifeOSActions>((set, get) => ({
+  ...initialState,
+  hydrate: async () => {
+    set({ error: null });
+    try {
+      const [profile, tasks, goals, milestones, routines, routineLogs, notes, messages, reviews, rawSettings] = await Promise.all([
+        profileRepo.get(), taskRepo.list(), goalRepo.list(), milestoneRepo.list(),
+        routineRepo.list(), routineLogRepo.list(), noteRepo.list(),
+        messageRepo.list(), reviewRepo.list(), settingsRepo.getAll(),
+      ]);
+      const settings: AppSettings = {
+        aiProvider: rawSettings.aiProvider === 'openai' ? 'openai' : 'local',
+        aiModel: rawSettings.aiModel || 'gpt-4o-mini',
+      };
+      let shiftOverrides: Record<string, ShiftDay> = {};
+      try { shiftOverrides = rawSettings.shiftOverrides ? JSON.parse(rawSettings.shiftOverrides) : {}; } catch { shiftOverrides = {}; }
+      set({ hydrated: true, profile, tasks, goals, milestones, routines, routineLogs, notes, messages, reviews, settings, shiftOverrides });
+    } catch (error) {
+      set({ hydrated: true, error: error instanceof Error ? error.message : 'Could not open the local database.' });
+    }
+  },
+  createProfile: async (input) => {
+    const now = nowISO();
+    const profile: Profile = {
+      id: 1, name: input.name.trim(), role: input.role.trim(), careerGoal: input.careerGoal.trim(),
+      interests: input.interests, currency: input.currency ?? 'INR',
+      wakeTime: input.wakeTime, bedTime: input.bedTime,
+      shiftPattern: input.shiftPattern, aiContextConsent: input.aiContextConsent,
+      createdAt: now, updatedAt: now,
+    };
+    await profileRepo.save(profile);
+    await seedDefaultRoutines();
+    const routines = await routineRepo.list();
+    set({ profile, routines });
+  },
+  updateProfile: async (patch) => {
+    const current = get().profile;
+    if (!current) return;
+    const next: Profile = { ...current, ...patch, updatedAt: nowISO() };
+    await profileRepo.save(next);
+    set({ profile: next });
+  },
+  setDayShift: async (date, day) => {
+    const next = { ...get().shiftOverrides, [date]: day };
+    await settingsRepo.set('shiftOverrides', JSON.stringify(next));
+    set({ shiftOverrides: next });
+  },
+  clearDayShift: async (date) => {
+    const next = { ...get().shiftOverrides };
+    delete next[date];
+    await settingsRepo.set('shiftOverrides', JSON.stringify(next));
+    set({ shiftOverrides: next });
+  },
+  addTask: async (input) => {
+    const now = nowISO();
+    const task: Task = {
+      id: newId(), title: input.title.trim(), notes: input.notes?.trim() ?? '',
+      status: input.status ?? 'inbox', priority: input.priority ?? null,
+      dueDate: input.dueDate ?? null, scheduledFor: input.scheduledFor ?? null,
+      isPriority: false, goalId: input.goalId ?? null, category: input.category ?? '',
+      tags: [], isRecurring: false, recurrence: null, reminderAt: null,
+      createdAt: now, updatedAt: now, completedAt: null,
+    };
+    await taskRepo.insert(task);
+    set(state => ({ tasks: [task, ...state.tasks] }));
+    return task.id;
+  },
+  updateTask: async (id, patch) => {
+    const current = get().tasks.find(t => t.id === id);
+    if (!current) return;
+    const now = nowISO();
+    const next: Task = { ...current, ...patch, updatedAt: now };
+    if (next.status === 'done' && !next.completedAt) next.completedAt = now;
+    if (next.status !== 'done' && next.completedAt && patch.status !== undefined) next.completedAt = null;
+    await taskRepo.update(next);
+    set(state => ({ tasks: state.tasks.map(t => t.id === id ? next : t) }));
+  },
+  toggleTask: async (id) => {
+    const current = get().tasks.find(t => t.id === id);
+    if (!current) return;
+    const isDone = current.status === 'done';
+    const now = nowISO();
+    const next: Task = {
+      ...current, status: isDone ? 'active' : 'done',
+      completedAt: isDone ? null : now, updatedAt: now,
+    };
+    await taskRepo.update(next);
+    set(state => ({ tasks: state.tasks.map(t => t.id === id ? next : t) }));
+  },
+  setTaskPriority: async (id, date) => {
+    const state = get();
+    const target = state.tasks.find(t => t.id === id);
+    if (!target) return;
+    const existing = state.tasks.filter(t => t.isPriority && t.scheduledFor === date && t.status !== 'done' && t.id !== id);
+    if (existing.length >= 3) throw new Error('You already have three priorities for this day. Finish or remove one first.');
+    const next: Task = {
+      ...target, isPriority: true, scheduledFor: date,
+      status: target.status === 'inbox' ? 'active' : target.status, updatedAt: nowISO(),
+    };
+    await taskRepo.update(next);
+    set(current => ({ tasks: current.tasks.map(t => t.id === id ? next : t) }));
+  },
+  removeTaskPriority: async (id) => {
+    const current = get().tasks.find(t => t.id === id);
+    if (!current) return;
+    const next: Task = { ...current, isPriority: false, updatedAt: nowISO() };
+    await taskRepo.update(next);
+    set(state => ({ tasks: state.tasks.map(t => t.id === id ? next : t) }));
+  },
+  deleteTask: async (id) => {
+    await taskRepo.remove(id);
+    set(state => ({ tasks: state.tasks.filter(t => t.id !== id) }));
+  },
+  addGoal: async (input) => {
+    const now = nowISO();
+    const goal: Goal = {
+      id: newId(), title: input.title.trim(), description: input.description?.trim() ?? '',
+      domain: input.domain, horizon: input.horizon, status: input.status ?? 'active',
+      progress: 0, targetDate: input.targetDate ?? null, reviewDate: null,
+      createdAt: now, updatedAt: now,
+    };
+    await goalRepo.insert(goal);
+    set(state => ({ goals: [goal, ...state.goals] }));
+    return goal.id;
+  },
+  updateGoal: async (id, patch) => {
+    const current = get().goals.find(g => g.id === id);
+    if (!current) return;
+    const next: Goal = { ...current, ...patch, updatedAt: nowISO() };
+    if (next.status === 'completed') next.progress = 100;
+    next.progress = Math.max(0, Math.min(100, next.progress));
+    await goalRepo.update(next);
+    set(state => ({ goals: state.goals.map(g => g.id === id ? next : g) }));
+  },
+  deleteGoal: async (id) => {
+    await goalRepo.remove(id);
+    set(state => ({
+      goals: state.goals.filter(g => g.id !== id),
+      milestones: state.milestones.filter(m => m.goalId !== id),
+      tasks: state.tasks.map(t => t.goalId === id ? { ...t, goalId: null } : t),
+    }));
+  },
+  addMilestone: async (goalId, title) => {
+    const milestone: Milestone = { id: newId(), goalId, title: title.trim(), done: false, dueDate: null, createdAt: nowISO() };
+    await milestoneRepo.insert(milestone);
+    set(state => ({ milestones: [...state.milestones, milestone] }));
+  },
+  toggleMilestone: async (id) => {
+    const current = get().milestones.find(m => m.id === id);
+    if (!current) return;
+    const next: Milestone = { ...current, done: !current.done };
+    await milestoneRepo.update(next);
+    set(state => ({ milestones: state.milestones.map(m => m.id === id ? next : m) }));
+  },
+  deleteMilestone: async (id) => {
+    await milestoneRepo.remove(id);
+    set(state => ({ milestones: state.milestones.filter(m => m.id !== id) }));
+  },
+  toggleRoutine: async (routineId, date) => {
+    const existing = get().routineLogs.find(l => l.routineId === routineId && l.date === date);
+    const done = !existing?.done;
+    await routineLogRepo.setDone(routineId, date, done);
+    if (done) {
+      const log: RoutineLog = { id: `${routineId}:${date}`, routineId, date, done: true, createdAt: nowISO() };
+      set(state => ({
+        routineLogs: [...state.routineLogs.filter(e => !(e.routineId === routineId && e.date === date)), log],
+      }));
+    } else {
+      set(state => ({
+        routineLogs: state.routineLogs.filter(e => !(e.routineId === routineId && e.date === date)),
+      }));
+    }
+  },
+  addRoutine: async (input) => {
+    const routine: Routine = { ...input, id: newId(), createdAt: nowISO(), active: true };
+    await routineRepo.insert(routine);
+    set(state => ({ routines: [...state.routines, routine] }));
+  },
+  deleteRoutine: async (id) => {
+    await routineRepo.remove(id);
+    set(state => ({
+      routines: state.routines.filter(r => r.id !== id),
+      routineLogs: state.routineLogs.filter(l => l.routineId !== id),
+    }));
+  },
+  addNote: async (input) => {
+    const now = nowISO();
+    const note: Note = {
+      id: newId(), title: input.title.trim(), body: input.body?.trim() ?? '',
+      kind: input.kind ?? 'idea', tags: [], createdAt: now, updatedAt: now,
+    };
+    await noteRepo.insert(note);
+    set(state => ({ notes: [note, ...state.notes] }));
+    return note.id;
+  },
+  deleteNote: async (id) => {
+    await noteRepo.remove(id);
+    set(state => ({ notes: state.notes.filter(n => n.id !== id) }));
+  },
+  sendMessage: async (text) => {
+    const trimmed = text.trim();
+    if (!trimmed || get().companionBusy) return;
+    const userMessage: ChatMessage = { id: newId(), role: 'user', content: trimmed, createdAt: nowISO() };
+    await messageRepo.insert(userMessage);
+    set(state => ({ messages: [...state.messages, userMessage], companionBusy: true }));
+    try {
+      const state = get();
+      const context = state.profile?.aiContextConsent ? contextFromState(state) : null;
+      const apiKey = await getApiKey();
+      const history = state.messages.filter(m => m.role !== 'system').slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+      const reply = await sendToProvider({ input: trimmed, history, context, settings: state.settings, apiKey });
+      const assistantMessage: ChatMessage = { id: newId(), role: 'assistant', content: reply, createdAt: nowISO() };
+      await messageRepo.insert(assistantMessage);
+      set(current => ({ messages: [...current.messages, assistantMessage] }));
+    } catch (error) {
+      const errorMessage: ChatMessage = {
+        id: newId(), role: 'assistant',
+        content: `I couldn't complete that request. ${error instanceof Error ? error.message : 'Unknown error.'}`,
+        createdAt: nowISO(),
+      };
+      await messageRepo.insert(errorMessage);
+      set(current => ({ messages: [...current.messages, errorMessage] }));
+    } finally {
+      set({ companionBusy: false });
+    }
+  },
+  clearChat: async () => {
+    await messageRepo.clear();
+    set({ messages: [] });
+  },
+  saveReview: async (input) => {
+    const state = get();
+    if (!state.profile) return;
+    const weekStart = weekStartISO();
+    const summary = buildWeeklySummary({
+      profile: state.profile, tasks: state.tasks, goals: state.goals,
+      routines: state.routines, logs: state.routineLogs,
+      overrides: state.shiftOverrides, weekStart, nextPriorities: input.nextPriorities,
+    });
+    const review: Review = {
+      id: newId(), weekStart, wins: input.wins, challenges: input.challenges,
+      lessons: input.lessons, nextPriorities: input.nextPriorities, summary, createdAt: nowISO(),
+    };
+    await reviewRepo.insert(review);
+    set(current => ({ reviews: [review, ...current.reviews] }));
+  },
+  updateAISettings: async (patch) => {
+    const next = { ...get().settings, ...patch };
+    await settingsRepo.set('aiProvider', next.aiProvider);
+    await settingsRepo.set('aiModel', next.aiModel);
+    set({ settings: next });
+  },
+  resetAllData: async () => {
+    await deleteAllData();
+    await clearApiKey();
+    set({ ...initialState, hydrated: true });
+  },
+}));
+EOF
+
+# ─────────────── src/ui ───────────────
+
+cat > src/ui/theme.ts << 'EOF'
+import { useColorScheme } from 'react-native';
+export const palettes = {
+  light: {
+    bg:'#F6F7F4', surface:'#FFFFFF', surfaceAlt:'#EEF2EC', text:'#18201A',
+    muted:'#667066', border:'#E2E7E0', primary:'#2E6B4F', primarySoft:'#DCEBDF',
+    onPrimary:'#FFFFFF', danger:'#B4534B', warning:'#B7791F', shadow:'#000000',
+  },
+  dark: {
+    bg:'#0E120F', surface:'#161B17', surfaceAlt:'#1E251F', text:'#F1F5F0',
+    muted:'#9AA59C', border:'#252D26', primary:'#7CC49A', primarySoft:'#1C2B21',
+    onPrimary:'#0E120F', danger:'#E08A82', warning:'#E0B25C', shadow:'#000000',
+  },
+} as const;
+export type Palette = typeof palettes.light;
+export function useTheme(): Palette {
+  const scheme = useColorScheme();
+  return scheme === 'dark' ? palettes.dark : palettes.light;
+}
+export const spacing = { xs:4, sm:8, md:12, lg:16, xl:20, xxl:24, huge:32 } as const;
+export const radius = { sm:10, md:14, lg:20, xl:28, pill:999 } as const;
+EOF
+
+cat > src/ui/components.tsx << 'EOF'
+import type { ComponentProps, ReactNode } from 'react';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import type { KeyboardTypeOptions, StyleProp, ViewStyle } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme } from './theme';
+
+export type IconName = ComponentProps<typeof Ionicons>['name'];
+
+export function Screen({ children, scroll = true, fab, style }: { children: ReactNode; scroll?: boolean; fab?: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const body = scroll ? (
+    <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: insets.top + 8, paddingBottom: 120 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      {children}
+    </ScrollView>
+  ) : (
+    <View style={[{ flex: 1, paddingTop: insets.top }, style]}>{children}</View>
+  );
+  return <View style={{ flex: 1, backgroundColor: theme.bg }}>{body}{fab}</View>;
+}
+export function Header({ title, subtitle, right }: { title: string; subtitle?: string; right?: ReactNode }) {
+  const theme = useTheme();
+  return (
+    <View style={{ flexDirection:'row', alignItems:'flex-start', justifyContent:'space-between', marginBottom:16 }}>
+      <View style={{ flex:1, paddingRight:12 }}>
+        <Text style={{ color: theme.text, fontSize:28, fontWeight:'700', letterSpacing:-0.5 }}>{title}</Text>
+        {subtitle ? <Text style={{ color: theme.muted, fontSize:14, marginTop:4 }}>{subtitle}</Text> : null}
+      </View>
+      {right}
+    </View>
+  );
+}
+export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  const theme = useTheme();
+  return (
+    <View style={{ flexDirection:'row', alignItems:'center', justifyContent:'space-between', marginTop:8, marginBottom:10 }}>
+      <Text style={{ color: theme.text, fontSize:16, fontWeight:'700', letterSpacing:-0.2 }}>{children}</Text>
+      {action}
+    </View>
+  );
+}
+export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const theme = useTheme();
+  return (
+    <View style={[{ backgroundColor: theme.surface, borderRadius:20, borderWidth:1, borderColor: theme.border, padding:16, marginBottom:12 }, style]}>
+      {children}
+    </View>
+  );
+}
+export function PrimaryButton({ label, onPress, icon, disabled, style }: { label: string; onPress: () => void; icon?: IconName; disabled?: boolean; style?: StyleProp<ViewStyle> }) {
+  const theme = useTheme();
+  return (
+    <Pressable onPress={onPress} disabled={disabled} style={({ pressed }) => [
+      { backgroundColor: disabled ? theme.border : theme.primary, borderRadius:14, paddingVertical:14, paddingHorizontal:18, flexDirection:'row', alignItems:'center', justifyContent:'center', opacity: pressed ? 0.85 : 1 },
+      style,
+    ]}>
+      {icon ? <Ionicons name={icon} size={18} color={theme.onPrimary} style={{ marginRight:8 }} /> : null}
+      <Text style={{ color: disabled ? theme.muted : theme.onPrimary, fontSize:15, fontWeight:'600' }}>{label}</Text>
+    </Pressable>
+  );
+}
+export function GhostButton({ label, onPress, icon, tone = 'default', style }: { label: string; onPress: () => void; icon?: IconName; tone?: 'default' | 'danger'; style?: StyleProp<ViewStyle> }) {
+  const theme = useTheme();
+  const color = tone === 'danger' ? theme.danger : theme.primary;
+  return (
+    <Pressable onPress={onPress} style={({ pressed }) => [
+      { borderWidth:1, borderColor: theme.border, borderRadius:14, paddingVertical:13, paddingHorizontal:16, flexDirection:'row', alignItems:'center', justifyContent:'center', opacity: pressed ? 0.7 : 1 },
+      style,
+    ]}>
+      {icon ? <Ionicons name={icon} size={18} color={color} style={{ marginRight:8 }} /> : null}
+      <Text style={{ color, fontSize:15, fontWeight:'600' }}>{label}</Text>
+    </Pressable>
+  );
+}
+export function IconButton({ icon, onPress, size = 22, accessibilityLabel }: { icon: IconName; onPress: () => void; size?: number; accessibilityLabel: string }) {
+  const theme = useTheme();
+  return (
+    <Pressable onPress={onPress} hitSlop={12} accessibilityRole="button" accessibilityLabel={accessibilityLabel}
+      style={({ pressed }) => ({ padding:8, borderRadius:999, backgroundColor: pressed ? theme.surfaceAlt : 'transparent' })}>
+      <Ionicons name={icon} size={size} color={theme.text} />
+    </Pressable>
+  );
+}
+export function Chip({ label, selected, onPress, icon }: { label: string; selected?: boolean; onPress?: () => void; icon?: IconName }) {
+  const theme = useTheme();
+  const content = (
+    <>
+      {icon ? <Ionicons name={icon} size={14} color={selected ? theme.primary : theme.muted} style={{ marginRight:4 }} /> : null}
+      <Text style={{ color: selected ? theme.primary : theme.muted, fontSize:13, fontWeight: selected ? '600' : '500' }}>{label}</Text>
+    </>
+  );
+  const style = { paddingHorizontal:12, paddingVertical:8, borderRadius:999, borderWidth:1, borderColor: selected ? theme.primary : theme.border, backgroundColor: selected ? theme.primarySoft : theme.surface, flexDirection:'row' as const, alignItems:'center' as const };
+  if (!onPress) return <View style={style}>{content}</View>;
+  return <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [style, { opacity: pressed ? 0.7 : 1 }]}>{content}</Pressable>;
+}
+export function TextField({ label, value, onChangeText, placeholder, multiline, secureTextEntry, keyboardType, autoFocus, style, error }: { label?: string; value: string; onChangeText: (v: string) => void; placeholder?: string; multiline?: boolean; secureTextEntry?: boolean; keyboardType?: KeyboardTypeOptions; autoFocus?: boolean; style?: StyleProp<ViewStyle>; error?: string; }) {
+  const theme = useTheme();
+  return (
+    <View style={[{ marginBottom:12 }, style]}>
+      {label ? <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>{label}</Text> : null}
+      <TextInput value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={theme.muted}
+        multiline={multiline} secureTextEntry={secureTextEntry} keyboardType={keyboardType} autoFocus={autoFocus}
+        autoCapitalize={secureTextEntry ? 'none' : 'sentences'}
+        style={{ backgroundColor: theme.surface, borderWidth:1, borderColor: error ? theme.danger : theme.border, borderRadius:14, paddingHorizontal:14, paddingVertical:12, color: theme.text, fontSize:15, minHeight: multiline ? 96 : 46, textAlignVertical: multiline ? 'top' : 'center' }} />
+      {error ? <Text style={{ color: theme.danger, fontSize:12, marginTop:4 }}>{error}</Text> : null}
+    </View>
+  );
+}
+export function ProgressBar({ value, max = 100 }: { value: number; max?: number }) {
+  const theme = useTheme();
+  const percent = Math.max(0, Math.min(100, (value / max) * 100));
+  return (
+    <View style={{ height:8, backgroundColor: theme.surfaceAlt, borderRadius:999, overflow:'hidden' }}>
+      <View style={{ width: `${percent}%`, height:8, backgroundColor: theme.primary, borderRadius:999 }} />
+    </View>
+  );
+}
+export function Checkbox({ checked, onPress, size = 22 }: { checked: boolean; onPress: () => void; size?: number }) {
+  const theme = useTheme();
+  return (
+    <Pressable onPress={onPress} hitSlop={10} accessibilityRole="checkbox" accessibilityState={{ checked }}
+      style={{ width:size, height:size, borderRadius:8, borderWidth:2, borderColor: checked ? theme.primary : theme.border, backgroundColor: checked ? theme.primary : 'transparent', alignItems:'center', justifyContent:'center' }}>
+      {checked ? <Ionicons name="checkmark" size={14} color={theme.onPrimary} /> : null}
+    </Pressable>
+  );
+}
+export function Badge({ label, tone = 'neutral' }: { label: string; tone?: 'neutral' | 'primary' | 'warning' }) {
+  const theme = useTheme();
+  const bg = tone === 'primary' ? theme.primarySoft : theme.surfaceAlt;
+  const color = tone === 'primary' ? theme.primary : tone === 'warning' ? theme.warning : theme.muted;
+  return <View style={{ paddingHorizontal:8, paddingVertical:3, borderRadius:999, backgroundColor: bg }}><Text style={{ color, fontSize:11, fontWeight:'600' }}>{label}</Text></View>;
+}
+export function EmptyState({ icon = 'leaf-outline', title, body, action }: { icon?: IconName; title: string; body: string; action?: ReactNode }) {
+  const theme = useTheme();
+  return (
+    <View style={{ alignItems:'center', paddingVertical:32, paddingHorizontal:20 }}>
+      <View style={{ width:48, height:48, borderRadius:24, backgroundColor: theme.surfaceAlt, alignItems:'center', justifyContent:'center', marginBottom:12 }}>
+        <Ionicons name={icon} size={24} color={theme.muted} />
+      </View>
+      <Text style={{ color: theme.text, fontSize:16, fontWeight:'700', textAlign:'center' }}>{title}</Text>
+      <Text style={{ color: theme.muted, fontSize:14, lineHeight:20, textAlign:'center', marginTop:4 }}>{body}</Text>
+      {action ? <View style={{ marginTop:16 }}>{action}</View> : null}
+    </View>
+  );
+}
+export function FAB({ onPress, icon = 'add' }: { onPress: () => void; icon?: IconName }) {
+  const theme = useTheme();
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel="Quick capture"
+      style={({ pressed }) => ({ position:'absolute', right:20, bottom:24, width:56, height:56, borderRadius:28, backgroundColor: theme.primary, alignItems:'center', justifyContent:'center', shadowColor: theme.shadow, shadowOpacity:0.18, shadowRadius:10, shadowOffset:{ width:0, height:4 }, elevation:5, opacity: pressed ? 0.85 : 1 })}>
+      <Ionicons name={icon} size={28} color={theme.onPrimary} />
+    </Pressable>
+  );
+}
+export function Divider() {
+  const theme = useTheme();
+  return <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.border, marginVertical:12 }} />;
+}
+export function SwitchRow({ label, description, value, onValueChange }: { label: string; description?: string; value: boolean; onValueChange: (v: boolean) => void }) {
+  const theme = useTheme();
+  return (
+    <View style={{ flexDirection:'row', alignItems:'center', justifyContent:'space-between', marginBottom:12 }}>
+      <View style={{ flex:1, paddingRight:12 }}>
+        <Text style={{ color: theme.text, fontSize:15, fontWeight:'600' }}>{label}</Text>
+        {description ? <Text style={{ color: theme.muted, fontSize:13, marginTop:2 }}>{description}</Text> : null}
+      </View>
+      <Switch value={value} onValueChange={onValueChange} trackColor={{ false: theme.border, true: theme.primarySoft }} thumbColor={value ? theme.primary : theme.surface} />
+    </View>
+  );
+}
+EOF
+
+# ─────────────── app/ root ───────────────
+
+cat > app/_layout.tsx << 'EOF'
+import { useEffect } from 'react';
+import { ActivityIndicator, Text, View } from 'react-native';
+import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useLifeOS } from '@/store/lifeos';
+import { useTheme } from '@/ui/theme';
+
+export default function RootLayout() {
+  const hydrated = useLifeOS(s => s.hydrated);
+  const hydrate = useLifeOS(s => s.hydrate);
+  const error = useLifeOS(s => s.error);
+  const theme = useTheme();
+  useEffect(() => { void hydrate(); }, [hydrate]);
+  if (!hydrated) return <View style={{ flex:1, backgroundColor: theme.bg, alignItems:'center', justifyContent:'center' }}><ActivityIndicator color={theme.primary} /></View>;
+  if (error) return (
+    <View style={{ flex:1, backgroundColor: theme.bg, alignItems:'center', justifyContent:'center', padding:24 }}>
+      <Text style={{ color: theme.text, fontSize:18, fontWeight:'700', textAlign:'center' }}>LIFEOS could not open its local database.</Text>
+      <Text style={{ color: theme.muted, fontSize:14, textAlign:'center', marginTop:8 }}>{error}</Text>
+    </View>
+  );
+  return (
+    <>
+      <StatusBar style="auto" />
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: theme.bg } }}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="onboarding" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="capture" options={{ presentation:'modal' }} />
+        <Stack.Screen name="task/[id]" options={{ presentation:'modal' }} />
+        <Stack.Screen name="goal/[id]" options={{ presentation:'modal' }} />
+      </Stack>
+    </>
+  );
+}
+EOF
+
+cat > app/index.tsx << 'EOF'
+import { Redirect } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+export default function Index() {
+  const profile = useLifeOS(s => s.profile);
+  return <Redirect href={profile ? '/(tabs)' : '/onboarding'} />;
+}
+EOF
+
+cat > app/'(tabs)'/_layout.tsx << 'EOF'
+import { NativeTabs } from 'expo-router/native-tabs';
+export default function TabsLayout() {
+  return (
+    <NativeTabs>
+      <NativeTabs.Trigger name="index">
+        <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="house.fill" md="home" />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="companion">
+        <NativeTabs.Trigger.Label>Companion</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="sparkles" md="chat" />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="tasks">
+        <NativeTabs.Trigger.Label>Tasks</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="checklist" md="checklist" />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="goals">
+        <NativeTabs.Trigger.Label>Goals</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="flag.fill" md="flag" />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="more">
+        <NativeTabs.Trigger.Label>More</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="square.grid.2x2.fill" md="menu" />
+      </NativeTabs.Trigger>
+    </NativeTabs>
+  );
+}
+EOF
+
+# ─────────────── app/ tab screens ───────────────
+
+cat > app/'(tabs)'/index.tsx << 'EOF'
+import { Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { formatDateLong, greetingForHour, todayISO } from '@/domain/dates';
+import { getShiftForDate, routinesForDate, shiftLabel, shiftTimeRange } from '@/domain/shifts';
+import { buildDailyBriefing } from '@/domain/briefing';
+import { Badge, Card, Checkbox, EmptyState, FAB, GhostButton, Header, IconButton, PrimaryButton, ProgressBar, Screen, SectionTitle } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+
+export default function HomeScreen() {
+  const theme = useTheme();
+  const profile = useLifeOS(s => s.profile);
+  const tasks = useLifeOS(s => s.tasks);
+  const goals = useLifeOS(s => s.goals);
+  const routines = useLifeOS(s => s.routines);
+  const routineLogs = useLifeOS(s => s.routineLogs);
+  const shiftOverrides = useLifeOS(s => s.shiftOverrides);
+  const toggleTask = useLifeOS(s => s.toggleTask);
+  const toggleRoutine = useLifeOS(s => s.toggleRoutine);
+  const removeTaskPriority = useLifeOS(s => s.removeTaskPriority);
+  if (!profile) return null;
+  const date = todayISO();
+  const day = getShiftForDate(profile, date, shiftOverrides);
+  const scheduled = routinesForDate(routines, profile, shiftOverrides, date);
+  const doneIds = new Set(routineLogs.filter(l => l.date === date && l.done).map(l => l.routineId));
+  const doneCount = scheduled.filter(s => doneIds.has(s.routine.id)).length;
+  const priorities = tasks.filter(t => t.isPriority && t.scheduledFor === date && t.status !== 'done' && t.status !== 'archived').slice(0,3);
+  const activeGoals = goals.filter(g => g.status === 'active').slice(0,2);
+  const briefing = buildDailyBriefing({ profile, tasks, goals, routines, logs: routineLogs, overrides: shiftOverrides, date });
+  return (
+    <Screen fab={<FAB onPress={() => router.push('/capture')} />}>
+      <Header title={`${greetingForHour()}, ${profile.name.split(' ')[0] || 'there'}`} subtitle={formatDateLong(date)}
+        right={<IconButton icon="settings-outline" onPress={() => router.push('/settings')} accessibilityLabel="Open settings" />} />
+      <Card style={{ backgroundColor: theme.primarySoft, borderColor: theme.primarySoft }}>
+        <Text style={{ color: theme.primary, fontSize:11, fontWeight:'700', letterSpacing:1 }}>DAILY BRIEFING</Text>
+        <Text style={{ color: theme.text, fontSize:16, lineHeight:24, marginTop:8 }}>{briefing}</Text>
+        <PrimaryButton label="Talk to my AI companion" icon="sparkles" onPress={() => router.push('/companion')} style={{ marginTop:16 }} />
+      </Card>
+      <View style={{ flexDirection:'row', alignItems:'center', justifyContent:'space-between', marginTop:8, marginBottom:10 }}>
+        <Text style={{ color: theme.text, fontSize:16, fontWeight:'700' }}>Today's 3</Text>
+        <GhostButton label={priorities.length > 0 ? 'Manage' : 'Choose'} onPress={() => router.push('/tasks')} style={{ paddingVertical:8, paddingHorizontal:12 }} />
+      </View>
+      {priorities.length === 0 ? (
+        <Card><EmptyState icon="flag-outline" title="Nothing is locked in yet" body="Choose up to three things that would make today count. Three is the limit, on purpose."
+          action={<PrimaryButton label="Open tasks" onPress={() => router.push('/tasks')} />} /></Card>
+      ) : (
+        <Card>
+          {priorities.map((task, index) => (
+            <View key={task.id} style={{ flexDirection:'row', alignItems:'center', paddingVertical:8, borderBottomWidth: index === priorities.length - 1 ? 0 : 1, borderBottomColor: theme.border }}>
+              <Checkbox checked={false} onPress={() => void toggleTask(task.id)} />
+              <Text style={{ flex:1, color: theme.text, fontSize:15, fontWeight:'600', marginLeft:10 }}>{task.title}</Text>
+              <IconButton icon="close" size={18} onPress={() => void removeTaskPriority(task.id)} accessibilityLabel="Remove priority" />
+            </View>
+          ))}
+        </Card>
+      )}
+      <SectionTitle action={<GhostButton label="All routines" onPress={() => router.push('/routines')} style={{ paddingVertical:8, paddingHorizontal:12 }} />}>Routines</SectionTitle>
+      <Card>
+        <View style={{ flexDirection:'row', justifyContent:'space-between', marginBottom:8 }}>
+          <Text style={{ color: theme.text, fontSize:14, fontWeight:'600' }}>{shiftLabel(day)}{day.segments.length > 0 ? ` · ${shiftTimeRange(day)}` : ''}</Text>
+          <Text style={{ color: theme.muted, fontSize:13 }}>{doneCount}/{scheduled.length}</Text>
+        </View>
+        <ProgressBar value={doneCount} max={Math.max(1, scheduled.length)} />
+        <View style={{ marginTop:12 }}>
+          {scheduled.slice(0,3).map(item => (
+            <View key={item.routine.id} style={{ flexDirection:'row', alignItems:'center', paddingVertical:8 }}>
+              <Text style={{ width:48, color: theme.muted, fontSize:12, fontWeight:'600' }}>{item.time}</Text>
+              <Checkbox checked={doneIds.has(item.routine.id)} onPress={() => void toggleRoutine(item.routine.id, date)} />
+              <Text style={{ flex:1, marginLeft:10, color: doneIds.has(item.routine.id) ? theme.muted : theme.text, fontSize:14, textDecorationLine: doneIds.has(item.routine.id) ? 'line-through' : 'none' }}>{item.routine.title}</Text>
+              {item.routine.isMinimum ? <Badge label="Min" /> : null}
+            </View>
+          ))}
+        </View>
+      </Card>
+      <SectionTitle action={<GhostButton label="All goals" onPress={() => router.push('/goals')} style={{ paddingVertical:8, paddingHorizontal:12 }} />}>Goals</SectionTitle>
+      {activeGoals.length === 0 ? (
+        <Card><EmptyState icon="flag-outline" title="No active goals" body="Add one goal you care about. Keep it to one or two while you build the habit." /></Card>
+      ) : (
+        activeGoals.map(goal => (
+          <Card key={goal.id}>
+            <View style={{ flexDirection:'row', justifyContent:'space-between', alignItems:'center' }}>
+              <Text style={{ color: theme.text, fontSize:15, fontWeight:'600', flex:1 }}>{goal.title}</Text>
+              <Badge label={`${goal.progress}%`} tone="primary" />
+            </View>
+            <View style={{ marginTop:10 }}><ProgressBar value={goal.progress} /></View>
+          </Card>
+        ))
+      )}
+    </Screen>
+  );
+}
+EOF
+
+cat > app/'(tabs)'/companion.tsx << 'EOF'
+import { useState } from 'react';
+import { FlatList, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLifeOS } from '@/store/lifeos';
+import { Screen } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+import type { ChatMessage } from '@/types';
+
+export default function CompanionScreen() {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const messages = useLifeOS(s => s.messages);
+  const sendMessage = useLifeOS(s => s.sendMessage);
+  const busy = useLifeOS(s => s.companionBusy);
+  const profile = useLifeOS(s => s.profile);
+  const settings = useLifeOS(s => s.settings);
+  const [text, setText] = useState('');
+  const submit = () => {
+    const value = text.trim();
+    if (!value || busy) return;
+    setText('');
+    void sendMessage(value);
+  };
+  const renderMessage = ({ item }: { item: ChatMessage }) => {
+    const isUser = item.role === 'user';
+    return (
+      <View style={{ alignItems: isUser ? 'flex-end' : 'flex-start', marginBottom:10 }}>
+        <View style={{ maxWidth:'86%', backgroundColor: isUser ? theme.primary : theme.surface, borderWidth: isUser ? 0 : 1, borderColor: theme.border, borderRadius:18, paddingHorizontal:14, paddingVertical:10 }}>
+          <Text selectable style={{ color: isUser ? theme.onPrimary : theme.text, fontSize:15, lineHeight:22 }}>{item.content}</Text>
+        </View>
+      </View>
+    );
+  };
+  return (
+    <Screen scroll={false}>
+      <View style={{ paddingHorizontal:20, paddingTop:8, paddingBottom:10, flexDirection:'row', alignItems:'center', justifyContent:'space-between' }}>
+        <View>
+          <Text style={{ color: theme.text, fontSize:26, fontWeight:'700', letterSpacing:-0.4 }}>Companion</Text>
+          <Text style={{ color: theme.muted, fontSize:13, marginTop:2 }}>
+            {profile?.aiContextConsent ? 'Personal context is on' : 'Personal context is off'}
+            {settings.aiProvider === 'openai' ? ' · Cloud provider' : ' · Local coach'}
+          </Text>
+        </View>
+      </View>
+      <KeyboardAvoidingView style={{ flex:1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <FlatList data={messages} keyExtractor={item => item.id} renderItem={renderMessage}
+          contentContainerStyle={{ paddingHorizontal:20, paddingBottom:16, flexGrow:1 }} keyboardShouldPersistTaps="handled"
+          ListEmptyComponent={
+            <View style={{ flex:1, justifyContent:'center', paddingVertical:40 }}>
+              <Text style={{ color: theme.text, fontSize:20, fontWeight:'700', textAlign:'center' }}>What is on your mind?</Text>
+              <Text style={{ color: theme.muted, fontSize:14, lineHeight:21, textAlign:'center', marginTop:8 }}>Tell me what you are trying to plan, decide, or get out of your head. I will keep it practical.</Text>
+            </View>
+          }
+          ListFooterComponent={busy ? (
+            <View style={{ alignItems:'flex-start', marginBottom:10 }}>
+              <View style={{ backgroundColor: theme.surface, borderWidth:1, borderColor: theme.border, borderRadius:18, paddingHorizontal:14, paddingVertical:10 }}>
+                <Text style={{ color: theme.muted, fontSize:14 }}>Thinking…</Text>
+              </View>
+            </View>
+          ) : null}
+        />
+        <View style={{ borderTopWidth:1, borderTopColor: theme.border, backgroundColor: theme.bg, paddingHorizontal:12, paddingTop:10, paddingBottom: Math.max(insets.bottom, 10) }}>
+          <Text style={{ color: theme.muted, fontSize:11, marginBottom:8, paddingHorizontal:4 }}>
+            {profile?.aiContextConsent ? 'Your profile and today’s context may be included in AI requests.' : 'Only the message you type is sent. Enable personal context in Settings to include your profile.'}
+          </Text>
+          <View style={{ flexDirection:'row', alignItems:'flex-end', gap:8 }}>
+            <TextInput value={text} onChangeText={setText} placeholder="Message your companion…" placeholderTextColor={theme.muted} multiline
+              style={{ flex:1, maxHeight:120, backgroundColor: theme.surface, borderWidth:1, borderColor: theme.border, borderRadius:22, paddingHorizontal:16, paddingVertical:12, color: theme.text, fontSize:15 }} />
+            <Pressable onPress={submit} disabled={!text.trim() || busy} accessibilityRole="button" accessibilityLabel="Send message"
+              style={{ width:46, height:46, borderRadius:23, backgroundColor: text.trim() && !busy ? theme.primary : theme.border, alignItems:'center', justifyContent:'center' }}>
+              <Ionicons name="arrow-up" size={22} color={theme.onPrimary} />
+            </Pressable>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Screen>
+  );
+}
+EOF
+
+cat > app/'(tabs)'/tasks.tsx << 'EOF'
+import { useState } from 'react';
+import { Alert, Pressable, Text, TextInput, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { formatDateShort, todayISO } from '@/domain/dates';
+import type { Task } from '@/types';
+import { Badge, Card, Checkbox, Chip, EmptyState, FAB, Header, Screen, SectionTitle } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+type Filter = 'inbox' | 'today' | 'active' | 'done';
+
+export default function TasksScreen() {
+  const theme = useTheme();
+  const tasks = useLifeOS(s => s.tasks);
+  const goals = useLifeOS(s => s.goals);
+  const addTask = useLifeOS(s => s.addTask);
+  const toggleTask = useLifeOS(s => s.toggleTask);
+  const setTaskPriority = useLifeOS(s => s.setTaskPriority);
+  const [filter, setFilter] = useState<Filter>('inbox');
+  const [quickTitle, setQuickTitle] = useState('');
+  const date = todayISO();
+  const counts = {
+    inbox: tasks.filter(t => t.status === 'inbox').length,
+    today: tasks.filter(t => t.isPriority && t.scheduledFor === date && t.status !== 'done').length,
+    active: tasks.filter(t => t.status === 'active' && !t.isPriority).length,
+    done: tasks.filter(t => t.status === 'done').length,
+  };
+  const filtered = tasks.filter(task => {
+    switch (filter) {
+      case 'inbox': return task.status === 'inbox';
+      case 'today': return task.isPriority && task.scheduledFor === date && task.status !== 'done';
+      case 'active': return task.status === 'active' && !task.isPriority;
+      case 'done': return task.status === 'done';
+    }
+  }).sort((a,b) => {
+    if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+    if (a.dueDate) return -1;
+    if (b.dueDate) return 1;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+  const submitQuick = async () => {
+    const title = quickTitle.trim();
+    if (!title) return;
+    setQuickTitle('');
+    await addTask({ title });
+  };
+  const makeToday = async (task: Task) => {
+    try { await setTaskPriority(task.id, date); }
+    catch (e) { Alert.alert('Three priorities already', e instanceof Error ? e.message : 'Remove one first.'); }
+  };
+  return (
+    <Screen fab={<FAB onPress={() => router.push('/capture')} />}>
+      <Header title="Tasks" subtitle="Capture first. Organize second. Do one thing." />
+      <Card style={{ padding:12 }}>
+        <View style={{ flexDirection:'row', alignItems:'center', gap:8 }}>
+          <TextInput value={quickTitle} onChangeText={setQuickTitle} placeholder="Add a task…" placeholderTextColor={theme.muted} returnKeyType="done" onSubmitEditing={() => void submitQuick()}
+            style={{ flex:1, color: theme.text, fontSize:15, paddingHorizontal:12, paddingVertical:10, backgroundColor: theme.surfaceAlt, borderRadius:12 }} />
+          <Pressable onPress={() => void submitQuick()} disabled={!quickTitle.trim()} accessibilityRole="button" accessibilityLabel="Add task"
+            style={{ width:40, height:40, borderRadius:20, backgroundColor: quickTitle.trim() ? theme.primary : theme.border, alignItems:'center', justifyContent:'center' }}>
+            <Text style={{ color: quickTitle.trim() ? theme.onPrimary : theme.muted, fontSize:22, fontWeight:'600' }}>+</Text>
+          </Pressable>
+        </View>
+      </Card>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginTop:4, marginBottom:14 }}>
+        {([['inbox', `Inbox ${counts.inbox}`],['today', `Today ${counts.today}`],['active', `Active ${counts.active}`],['done', `Done ${counts.done}`]] as [Filter, string][]).map(([value, label]) => (
+          <Chip key={value} label={label} selected={filter === value} onPress={() => setFilter(value)} />
+        ))}
+      </View>
+      <SectionTitle>{filter === 'inbox' ? 'Inbox' : filter === 'today' ? "Today's 3" : filter === 'active' ? 'Active' : 'Recently done'}</SectionTitle>
+      {filtered.length === 0 ? (
+        <Card>
+          <EmptyState icon="checkmark-done-outline"
+            title={filter === 'inbox' ? 'Inbox is clear' : filter === 'today' ? 'No priorities yet' : filter === 'active' ? 'Nothing active' : 'No completed tasks yet'}
+            body={filter === 'inbox' ? 'Capture anything that is on your mind. You can sort it later.' : filter === 'today' ? 'Pick up to three tasks from the inbox and mark them as today’s priorities.' : filter === 'active' ? 'Tasks you are working on but have not made priorities will appear here.' : 'Completed tasks will appear here.'} />
+        </Card>
+      ) : (
+        <Card>
+          {filtered.map(task => {
+            const goal = goals.find(g => g.id === task.goalId);
+            const isDone = task.status === 'done';
+            return (
+              <Pressable key={task.id} onPress={() => router.push(`/task/${task.id}`)}
+                style={({ pressed }) => ({ flexDirection:'row', alignItems:'flex-start', paddingVertical:10, opacity: pressed ? 0.7 : 1 })}>
+                <Checkbox checked={isDone} onPress={() => void toggleTask(task.id)} />
+                <View style={{ flex:1, marginLeft:10 }}>
+                  <Text style={{ color: isDone ? theme.muted : theme.text, fontSize:15, fontWeight:'500', textDecorationLine: isDone ? 'line-through' : 'none' }}>{task.title}</Text>
+                  <View style={{ flexDirection:'row', flexWrap:'wrap', gap:6, marginTop:5 }}>
+                    {task.dueDate ? <Badge label={formatDateShort(task.dueDate)} /> : null}
+                    {goal ? <Badge label={goal.title} /> : null}
+                    {task.isPriority ? <Badge label="Priority" tone="primary" /> : null}
+                  </View>
+                </View>
+                {filter === 'inbox' ? <Chip label="Today" onPress={() => void makeToday(task)} /> : null}
+              </Pressable>
+            );
+          })}
+        </Card>
+      )}
+    </Screen>
+  );
+}
+EOF
+
+cat > app/'(tabs)'/goals.tsx << 'EOF'
+import { useState } from 'react';
+import { Alert, Pressable, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { addDaysISO, todayISO } from '@/domain/dates';
+import type { Goal, GoalDomain, GoalHorizon } from '@/types';
+import { Badge, Card, Chip, EmptyState, Header, PrimaryButton, ProgressBar, Screen, SectionTitle, TextField } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+const DOMAINS: { value: GoalDomain; label: string }[] = [
+  { value:'career', label:'Career' }, { value:'finance', label:'Finance' },
+  { value:'health', label:'Health' }, { value:'learning', label:'Learning' },
+  { value:'business', label:'Business' }, { value:'life', label:'Life' },
+];
+const HORIZONS: { value: GoalHorizon; label: string }[] = [
+  { value:'30d', label:'30 days' }, { value:'90d', label:'90 days' }, { value:'1y', label:'1 year' },
+];
+const DOMAIN_LABEL: Record<GoalDomain, string> = { career:'Career', finance:'Finance', health:'Health', learning:'Learning', business:'Business', life:'Life' };
+const HORIZON_LABEL: Record<GoalHorizon, string> = { '30d':'30-day', '90d':'90-day', '1y':'Annual' };
+export default function GoalsScreen() {
+  const theme = useTheme();
+  const goals = useLifeOS(s => s.goals);
+  const addGoal = useLifeOS(s => s.addGoal);
+  const [showForm, setShowForm] = useState(false);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [domain, setDomain] = useState<GoalDomain>('career');
+  const [horizon, setHorizon] = useState<GoalHorizon>('90d');
+  const active = goals.filter(g => g.status === 'active');
+  const paused = goals.filter(g => g.status === 'paused');
+  const later = goals.filter(g => g.status === 'later');
+  const completed = goals.filter(g => g.status === 'completed');
+  const submit = async () => {
+    if (!title.trim()) { Alert.alert('Give the goal a name', 'A short title is enough.'); return; }
+    const targetDate = horizon === '30d' ? addDaysISO(todayISO(),30) : horizon === '90d' ? addDaysISO(todayISO(),90) : addDaysISO(todayISO(),365);
+    await addGoal({ title, description, domain, horizon, targetDate });
+    setTitle(''); setDescription(''); setShowForm(false);
+  };
+  const renderGroup = (label: string, items: Goal[]) => {
+    if (items.length === 0) return null;
+    return (
+      <>
+        <SectionTitle>{label}</SectionTitle>
+        {items.map(goal => (
+          <Pressable key={goal.id} onPress={() => router.push(`/goal/${goal.id}`)} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}>
+            <Card>
+              <View style={{ flexDirection:'row', justifyContent:'space-between', alignItems:'flex-start', gap:12 }}>
+                <Text style={{ color: theme.text, fontSize:16, fontWeight:'700', flex:1 }}>{goal.title}</Text>
+                <Badge label={DOMAIN_LABEL[goal.domain]} tone="primary" />
+              </View>
+              <Text style={{ color: theme.muted, fontSize:13, marginTop:4 }}>{HORIZON_LABEL[goal.horizon]} · {goal.progress}%</Text>
+              <View style={{ marginTop:10 }}><ProgressBar value={goal.progress} /></View>
+            </Card>
+          </Pressable>
+        ))}
+      </>
+    );
+  };
+  return (
+    <Screen>
+      <Header title="Goals" subtitle="A small number of goals, reviewed regularly."
+        right={<Chip label={showForm ? 'Close' : 'New goal'} selected={showForm} onPress={() => setShowForm(c => !c)} />} />
+      {active.length > 3 ? (
+        <Card style={{ backgroundColor: theme.primarySoft, borderColor: theme.primarySoft }}>
+          <Text style={{ color: theme.text, fontSize:14, lineHeight:21 }}>You have {active.length} active goals. Consider pausing one until the others have a clear next step.</Text>
+        </Card>
+      ) : null}
+      {showForm ? (
+        <Card>
+          <TextField label="Goal" value={title} onChangeText={setTitle} placeholder="e.g. Become an F&B Supervisor" />
+          <TextField label="Why it matters" value={description} onChangeText={setDescription} placeholder="One or two sentences" multiline />
+          <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Domain</Text>
+          <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:14 }}>
+            {DOMAINS.map(item => <Chip key={item.value} label={item.label} selected={domain === item.value} onPress={() => setDomain(item.value)} />)}
+          </View>
+          <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Horizon</Text>
+          <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:16 }}>
+            {HORIZONS.map(item => <Chip key={item.value} label={item.label} selected={horizon === item.value} onPress={() => setHorizon(item.value)} />)}
+          </View>
+          <PrimaryButton label="Create goal" onPress={() => void submit()} />
+        </Card>
+      ) : null}
+      {goals.length === 0 ? (
+        <Card><EmptyState icon="flag-outline" title="No goals yet" body="Start with one goal that matters in the next 90 days. You can add more later."
+          action={<PrimaryButton label="Create a goal" onPress={() => setShowForm(true)} />} /></Card>
+      ) : (
+        <>{renderGroup('Active', active)}{renderGroup('Paused', paused)}{renderGroup('Later', later)}{renderGroup('Completed', completed)}</>
+      )}
+    </Screen>
+  );
+}
+EOF
+
+cat > app/'(tabs)'/more.tsx << 'EOF'
+import { Pressable, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { router } from 'expo-router';
+import { Badge, Card, Header, Screen, SectionTitle } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+import type { IconName } from '@/ui/components';
+
+interface ModuleRowProps { icon: IconName; title: string; subtitle: string; onPress?: () => void; phase?: string; }
+function ModuleRow({ icon, title, subtitle, onPress, phase }: ModuleRowProps) {
+  const theme = useTheme();
+  const content = (
+    <View style={{ flexDirection:'row', alignItems:'center', paddingVertical:10 }}>
+      <View style={{ width:38, height:38, borderRadius:12, backgroundColor: theme.surfaceAlt, alignItems:'center', justifyContent:'center', marginRight:12 }}>
+        <Ionicons name={icon} size={19} color={theme.primary} />
+      </View>
+      <View style={{ flex:1 }}>
+        <Text style={{ color: theme.text, fontSize:15, fontWeight:'600' }}>{title}</Text>
+        <Text style={{ color: theme.muted, fontSize:12, marginTop:2 }}>{subtitle}</Text>
+      </View>
+      {phase ? <Badge label={phase} /> : null}
+      {onPress ? <Ionicons name="chevron-forward" size={18} color={theme.muted} /> : null}
+    </View>
+  );
+  if (!onPress) return content;
+  return <Pressable onPress={onPress} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>{content}</Pressable>;
+}
+export default function MoreScreen() {
+  const theme = useTheme();
+  return (
+    <Screen>
+      <Header title="More" subtitle="Everything else, without crowding the home screen." />
+      <SectionTitle>Available now</SectionTitle>
+      <Card>
+        <ModuleRow icon="time-outline" title="Daily routines" subtitle="Shift-aware routines, minimum days, and rescheduling" onPress={() => router.push('/routines')} />
+        <ModuleRow icon="calendar-outline" title="Weekly review" subtitle="What worked, what to adjust, next week’s three priorities" onPress={() => router.push('/review')} />
+        <ModuleRow icon="document-text-outline" title="Notes" subtitle="Ideas, references, concerns and questions" onPress={() => router.push('/notes')} />
+        <ModuleRow icon="settings-outline" title="Settings" subtitle="Profile, shifts, AI consent, export and delete" onPress={() => router.push('/settings')} />
+      </Card>
+      <SectionTitle>Planned modules</SectionTitle>
+      <Card>
+        <ModuleRow icon="calendar" title="Calendar and schedule" subtitle="Appointments, shift calendar, reminders" phase="Phase 3" />
+        <ModuleRow icon="heart-outline" title="Health and lifestyle" subtitle="Sleep, movement, meals and energy patterns" phase="Phase 3" />
+        <ModuleRow icon="wallet-outline" title="Money manager" subtitle="Income, expenses, budgets, savings and net worth" phase="Phase 3" />
+        <ModuleRow icon="school-outline" title="Learning centre" subtitle="Roadmaps, flashcards, projects and revision" phase="Phase 3" />
+        <ModuleRow icon="briefcase-outline" title="Career manager" subtitle="Skills matrix, applications, interviews, pathways" phase="Phase 3" />
+        <ModuleRow icon="bulb-outline" title="Business ideas" subtitle="Problems, customers, costs, validation and risks" phase="Phase 3" />
+        <ModuleRow icon="library-outline" title="Knowledge base" subtitle="A searchable home for notes and references" phase="Phase 3" />
+      </Card>
+      <Card>
+        <ModuleRow icon="map-outline" title="Roadmap" subtitle="What is built, what is next, and what is deliberately not here" onPress={() => router.push('/roadmap')} />
+      </Card>
+      <Text style={{ color: theme.muted, fontSize:12, textAlign:'center', marginTop:8 }}>
+        LIFEOS does not try to do everything at once. That is the point.
+      </Text>
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ onboarding ───────────────
+
+cat > app/onboarding.tsx << 'EOF'
+import { useMemo, useState } from 'react';
+import { Alert, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { defaultShiftPattern, validateTime } from '@/domain/shifts';
+import type { ShiftType } from '@/types';
+import { Chip, GhostButton, PrimaryButton, Screen, SwitchRow, TextField } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+const INTERESTS = ['Career','Technology','Languages','Fitness','Finance','Business'];
+const SHIFTS: { type: ShiftType; label: string }[] = [
+  { type:'morning', label:'Morning' }, { type:'evening', label:'Evening' },
+  { type:'night', label:'Night' }, { type:'split', label:'Split' }, { type:'off', label:'Off' },
+];
+export default function OnboardingScreen() {
+  const theme = useTheme();
+  const createProfile = useLifeOS(s => s.createProfile);
+  const [step, setStep] = useState(0);
+  const [name, setName] = useState('');
+  const [role, setRole] = useState('');
+  const [careerGoal, setCareerGoal] = useState('');
+  const [interests, setInterests] = useState<string[]>(['Career','Technology']);
+  const [shiftType, setShiftType] = useState<ShiftType>('morning');
+  const [wakeTime, setWakeTime] = useState('07:00');
+  const [bedTime, setBedTime] = useState('23:00');
+  const [consent, setConsent] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const shiftPattern = useMemo(() => defaultShiftPattern(shiftType), [shiftType]);
+  const toggleInterest = (interest: string) => {
+    setInterests(current => current.includes(interest) ? current.filter(i => i !== interest) : [...current, interest]);
+  };
+  const canContinue = step === 0 ? name.trim().length > 0 : step === 2 ? validateTime(wakeTime) && validateTime(bedTime) : true;
+  const finish = async () => {
+    if (!name.trim()) { Alert.alert('Name needed', 'Tell LIFEOS what to call you.'); return; }
+    if (!validateTime(wakeTime) || !validateTime(bedTime)) { Alert.alert('Check the times', 'Use 24-hour format, for example 07:30.'); return; }
+    setSaving(true);
+    try {
+      await createProfile({ name, role, careerGoal, interests, currency:'INR', wakeTime, bedTime, shiftPattern, aiContextConsent: consent });
+      router.replace('/(tabs)');
+    } catch (error) {
+      Alert.alert('Could not save profile', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Screen>
+      <View style={{ flexDirection:'row', gap:6, marginTop:8 }}>
+        {[0,1,2,3].map(index => (
+          <View key={index} style={{ height:4, flex:1, borderRadius:999, backgroundColor: index <= step ? theme.primary : theme.border }} />
+        ))}
+      </View>
+      {step === 0 ? (
+        <View style={{ marginTop:28 }}>
+          <TextField label="What should I call you?" value={name} onChangeText={setName} placeholder="Your name" autoFocus />
+          <TextField label="What do you do?" value={role} onChangeText={setRole} placeholder="e.g. F&B associate" />
+          <TextField label="Where are you headed?" value={careerGoal} onChangeText={setCareerGoal} placeholder="e.g. F&B Manager, then my own place" multiline />
+        </View>
+      ) : null}
+      {step === 1 ? (
+        <View style={{ marginTop:28 }}>
+          <TextField label="What are you working toward?" value={careerGoal} onChangeText={setCareerGoal} placeholder="A role, a skill, a business, a language" multiline />
+          <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginTop:8 }}>
+            {INTERESTS.map(interest => (
+              <Chip key={interest} label={interest} selected={interests.includes(interest)} onPress={() => toggleInterest(interest)} />
+            ))}
+          </View>
+        </View>
+      ) : null}
+      {step === 2 ? (
+        <View style={{ marginTop:28 }}>
+          <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:16 }}>
+            {SHIFTS.map(shift => (
+              <Chip key={shift.type} label={shift.label} selected={shiftType === shift.type} onPress={() => setShiftType(shift.type)} />
+            ))}
+          </View>
+          <TextField label="Wake time" value={wakeTime} onChangeText={setWakeTime} placeholder="07:00" keyboardType="numbers-and-punctuation" />
+          <TextField label="Bed time" value={bedTime} onChangeText={setBedTime} placeholder="23:00" keyboardType="numbers-and-punctuation" />
+          <View style={{ backgroundColor: theme.surfaceAlt, borderRadius:14, padding:12 }}>
+            <View style={{ flexDirection:'row', justifyContent:'space-between', marginBottom:4 }}>
+              <View style={{ flexDirection:'row', gap:6 }}>
+                {[0,1,2,3,4].map(i => <View key={i} style={{ width:8, height:8, borderRadius:4, backgroundColor: theme.primary }} />)}
+              </View>
+              <View style={{ width:8, height:8, borderRadius:4, backgroundColor: theme.border }} />
+            </View>
+            <View style={{ flexDirection:'row', justifyContent:'space-between' }}>
+              <View style={{ flexDirection:'row', gap:6 }}>
+                {[0,1,2,3,4,5,6,7].map(i => <View key={i} style={{ width:8, height:8, borderRadius:4, backgroundColor: theme.primary }} />)}
+              </View>
+              <View style={{ width:8, height:8, borderRadius:4, backgroundColor: theme.border }} />
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {step === 3 ? (
+        <View style={{ marginTop:28 }}>
+          <View style={{ backgroundColor: theme.primarySoft, borderRadius:20, padding:16, marginBottom:16 }}>
+            <SwitchRow label="Let the companion use my profile and tasks"
+              description="When this is on, your name, priorities, goals and routine progress are included in AI requests. When off, only the message you type is sent."
+              value={consent} onValueChange={setConsent} />
+            <View style={{ height:1, backgroundColor: theme.primary, opacity:0.15, marginBottom:12 }} />
+            <SwitchRow label="Keep personal context on this device"
+              description="Your data stays in the local LIFEOS database. Export or delete it any time in Settings."
+              value={consent} onValueChange={setConsent} />
+          </View>
+        </View>
+      ) : null}
+      <View style={{ flexDirection:'row', gap:10, marginTop:28 }}>
+        {step > 0 ? <GhostButton label="Back" onPress={() => setStep(c => c - 1)} style={{ flex:1 }} /> : null}
+        <PrimaryButton label={step === 3 ? (saving ? 'Setting up…' : 'Enter LIFEOS') : 'Continue'}
+          onPress={step === 3 ? () => void finish() : () => setStep(c => c + 1)}
+          disabled={!canContinue || saving} style={{ flex:1 }} />
+      </View>
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ capture ───────────────
+
+cat > app/capture.tsx << 'EOF'
+import { useState } from 'react';
+import { Alert, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { todayISO } from '@/domain/dates';
+import type { GoalDomain, GoalHorizon, NoteKind } from '@/types';
+import { Chip, Header, PrimaryButton, Screen, SwitchRow, TextField } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+type CaptureKind = 'task' | 'goal' | 'note';
+const NOTE_KINDS: { value: NoteKind; label: string }[] = [
+  { value:'idea', label:'Idea' }, { value:'reference', label:'Reference' },
+  { value:'concern', label:'Concern' }, { value:'question', label:'Question' },
+];
+export default function CaptureScreen() {
+  const theme = useTheme();
+  const addTask = useLifeOS(s => s.addTask);
+  const addGoal = useLifeOS(s => s.addGoal);
+  const addNote = useLifeOS(s => s.addNote);
+  const setTaskPriority = useLifeOS(s => s.setTaskPriority);
+  const [kind, setKind] = useState<CaptureKind>('task');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [noteKind, setNoteKind] = useState<NoteKind>('idea');
+  const [makePriority, setMakePriority] = useState(false);
+  const save = async () => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) { Alert.alert('Add a title', 'A few words is enough.'); return; }
+    try {
+      if (kind === 'task') {
+        const id = await addTask({ title: cleanTitle, notes: body });
+        if (makePriority) {
+          try { await setTaskPriority(id, todayISO()); }
+          catch (error) { Alert.alert('Task saved, but not prioritised', error instanceof Error ? error.message : ''); }
+        }
+      } else if (kind === 'goal') {
+        await addGoal({ title: cleanTitle, description: body, domain: 'life' as GoalDomain, horizon: '90d' as GoalHorizon });
+      } else {
+        await addNote({ title: cleanTitle, body, kind: noteKind });
+      }
+      router.back();
+    } catch (error) {
+      Alert.alert('Could not save', error instanceof Error ? error.message : 'Try again.');
+    }
+  };
+  return (
+    <Screen>
+      <Header title="Capture" subtitle="Get it out of your head in seconds." right={<Chip label="Close" onPress={() => router.back()} />} />
+      <View style={{ flexDirection:'row', gap:8, marginBottom:16 }}>
+        {([['task','Task'],['goal','Goal'],['note','Note']] as [CaptureKind, string][]).map(([value, label]) => (
+          <Chip key={value} label={label} selected={kind === value} onPress={() => setKind(value)} />
+        ))}
+      </View>
+      <TextField label={kind === 'note' ? 'Title' : kind === 'goal' ? 'Goal' : 'Task'}
+        value={title} onChangeText={setTitle}
+        placeholder={kind === 'task' ? 'Call the supplier about Friday’s order' : kind === 'goal' ? 'Get my first network certification' : 'Something to remember'}
+        autoFocus />
+      {kind !== 'task' ? (
+        <TextField label={kind === 'goal' ? 'Why it matters' : 'Details'} value={body} onChangeText={setBody} placeholder="Optional" multiline />
+      ) : null}
+      {kind === 'note' ? (
+        <>
+          <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Type</Text>
+          <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:14 }}>
+            {NOTE_KINDS.map(item => <Chip key={item.value} label={item.label} selected={noteKind === item.value} onPress={() => setNoteKind(item.value)} />)}
+          </View>
+        </>
+      ) : null}
+      {kind === 'task' ? (
+        <View style={{ backgroundColor: theme.surface, borderRadius:16, borderWidth:1, borderColor: theme.border, padding:12, marginBottom:12 }}>
+          <SwitchRow label="Make this one of today’s three priorities"
+            description="If three are already set, LIFEOS will ask you to remove one first."
+            value={makePriority} onValueChange={setMakePriority} />
+        </View>
+      ) : null}
+      <PrimaryButton label="Save" onPress={() => void save()} />
+      <Text style={{ color: theme.muted, fontSize:12, lineHeight:18, marginTop:12, textAlign:'center' }}>
+        Not sure what it is? Capture it as a note. You can organise it later without losing it.
+      </Text>
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ routines ───────────────
+
+cat > app/routines.tsx << 'EOF'
+import { useState } from 'react';
+import { Alert, Text, TextInput, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { todayISO } from '@/domain/dates';
+import { defaultShiftDay, getShiftForDate, routinesForDate, shiftLabel } from '@/domain/shifts';
+import type { RoutineAnchor, RoutineCategory, ShiftType } from '@/types';
+import { Badge, Card, Checkbox, Chip, GhostButton, Header, PrimaryButton, ProgressBar, Screen, SectionTitle, SwitchRow } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+const SHIFT_TYPES: { value: ShiftType; label: string }[] = [
+  { value:'morning', label:'Morning' }, { value:'evening', label:'Evening' },
+  { value:'night', label:'Night' }, { value:'split', label:'Split' }, { value:'off', label:'Off' },
+];
+const CATEGORIES: { value: RoutineCategory; label: string }[] = [
+  { value:'sleep', label:'Sleep' }, { value:'meal', label:'Meal' },
+  { value:'hydration', label:'Hydration' }, { value:'exercise', label:'Exercise' },
+  { value:'learning', label:'Learning' }, { value:'admin', label:'Admin' }, { value:'winddown', label:'Wind down' },
+];
+const ANCHORS: { value: RoutineAnchor; label: string }[] = [
+  { value:'wake', label:'Wake' }, { value:'work_start', label:'Work start' },
+  { value:'work_end', label:'Work end' }, { value:'bed', label:'Bed' },
+];
+export default function RoutinesScreen() {
+  const theme = useTheme();
+  const profile = useLifeOS(s => s.profile);
+  const routines = useLifeOS(s => s.routines);
+  const logs = useLifeOS(s => s.routineLogs);
+  const overrides = useLifeOS(s => s.shiftOverrides);
+  const setDayShift = useLifeOS(s => s.setDayShift);
+  const clearDayShift = useLifeOS(s => s.clearDayShift);
+  const toggleRoutine = useLifeOS(s => s.toggleRoutine);
+  const addRoutine = useLifeOS(s => s.addRoutine);
+  const deleteRoutine = useLifeOS(s => s.deleteRoutine);
+  const [minimumDay, setMinimumDay] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState<RoutineCategory>('admin');
+  const [anchor, setAnchor] = useState<RoutineAnchor>('wake');
+  const [offset, setOffset] = useState('15');
+  const [duration, setDuration] = useState('10');
+  if (!profile) return null;
+  const date = todayISO();
+  const day = getShiftForDate(profile, date, overrides);
+  const hasOverride = Boolean(overrides[date]);
+  const scheduled = routinesForDate(routines, profile, overrides, date);
+  const visible = minimumDay ? scheduled.filter(item => item.routine.isMinimum) : scheduled;
+  const doneIds = new Set(logs.filter(l => l.date === date && l.done).map(l => l.routineId));
+  const doneCount = visible.filter(item => doneIds.has(item.routine.id)).length;
+  const changeShift = async (type: ShiftType) => { await setDayShift(date, defaultShiftDay(type)); };
+  const confirmDelete = (id: string, routineTitle: string) => {
+    Alert.alert('Delete routine?', `"${routineTitle}" will be removed from future days.`,
+      [{ text:'Cancel', style:'cancel' }, { text:'Delete', style:'destructive', onPress: () => void deleteRoutine(id) }]);
+  };
+  const submitRoutine = async () => {
+    if (!title.trim()) { Alert.alert('Name needed', 'Give the routine a short name.'); return; }
+    await addRoutine({ title, category, anchor, offsetMinutes: Number(offset) || 0, durationMinutes: Math.max(0, Number(duration) || 0), days:['mon','tue','wed','thu','fri','sat','sun'], isMinimum: false });
+    setTitle(''); setShowAdd(false);
+  };
+  return (
+    <Screen>
+      <Header title="Routines" subtitle="Built around your shift, not a fixed 9-to-5." right={<Chip label="Close" onPress={() => router.back()} />} />
+      <Card>
+        <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Today’s shift</Text>
+        <Text style={{ color: theme.text, fontSize:18, fontWeight:'700' }}>{shiftLabel(day)}</Text>
+        <Text style={{ color: theme.muted, fontSize:13, marginTop:2 }}>{hasOverride ? 'Using a one-day override' : 'Following your weekly pattern'}</Text>
+        <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginTop:12 }}>
+          {SHIFT_TYPES.map(shift => (
+            <Chip key={shift.value} label={shift.label} selected={day.type === shift.value} onPress={() => void changeShift(shift.value)} />
+          ))}
+        </View>
+        {hasOverride ? <GhostButton label="Use weekly pattern" onPress={() => void clearDayShift(date)} style={{ marginTop:10 }} /> : null}
+      </Card>
+      <Card>
+        <SwitchRow label="Minimum day" description="Only the smallest routines that keep the day from falling apart."
+          value={minimumDay} onValueChange={setMinimumDay} />
+        <View style={{ flexDirection:'row', justifyContent:'space-between', marginTop:8, marginBottom:8 }}>
+          <Text style={{ color: theme.text, fontWeight:'600' }}>{minimumDay ? 'Minimum routine' : 'Routine progress'}</Text>
+          <Text style={{ color: theme.muted }}>{doneCount}/{visible.length}</Text>
+        </View>
+        <ProgressBar value={doneCount} max={Math.max(1, visible.length)} />
+      </Card>
+      <SectionTitle>Today</SectionTitle>
+      {visible.length === 0 ? (
+        <Card><Text style={{ color: theme.muted, fontSize:14 }}>No routines are scheduled for today. If this is a day off, that is fine. If not, check your shift pattern in Settings.</Text></Card>
+      ) : (
+        <Card>
+          {visible.map(item => {
+            const done = doneIds.has(item.routine.id);
+            return (
+              <View key={item.routine.id} style={{ flexDirection:'row', alignItems:'center', paddingVertical:9 }}>
+                <Text style={{ width:48, color: theme.muted, fontSize:12, fontWeight:'600' }}>{item.time}</Text>
+                <Checkbox checked={done} onPress={() => void toggleRoutine(item.routine.id, date)} />
+                <View style={{ flex:1, marginLeft:10 }}>
+                  <Text style={{ color: done ? theme.muted : theme.text, fontSize:14, fontWeight:'500', textDecorationLine: done ? 'line-through' : 'none' }}>{item.routine.title}</Text>
+                  <Text style={{ color: theme.muted, fontSize:11, marginTop:2 }}>{item.routine.durationMinutes} min · {item.routine.category}</Text>
+                </View>
+                {item.routine.isMinimum ? <Badge label="Min" /> : null}
+                <Chip label="×" onPress={() => confirmDelete(item.routine.id, item.routine.title)} />
+              </View>
+            );
+          })}
+        </Card>
+      )}
+      <SectionTitle action={<Chip label={showAdd ? 'Close' : 'Add routine'} onPress={() => setShowAdd(c => !c)} />}>Custom routine</SectionTitle>
+      {showAdd ? (
+        <Card>
+          <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Name</Text>
+          <TextInput value={title} onChangeText={setTitle} placeholder="e.g. 5-minute stretch" placeholderTextColor={theme.muted}
+            style={{ backgroundColor: theme.surfaceAlt, borderRadius:12, paddingHorizontal:14, paddingVertical:12, color: theme.text, fontSize:15, marginBottom:14 }} />
+          <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Category</Text>
+          <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:14 }}>
+            {CATEGORIES.map(item => <Chip key={item.value} label={item.label} selected={category === item.value} onPress={() => setCategory(item.value)} />)}
+          </View>
+          <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Anchor</Text>
+          <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:14 }}>
+            {ANCHORS.map(item => <Chip key={item.value} label={item.label} selected={anchor === item.value} onPress={() => setAnchor(item.value)} />)}
+          </View>
+          <View style={{ flexDirection:'row', gap:10 }}>
+            <View style={{ flex:1 }}>
+              <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Minutes after anchor</Text>
+              <TextInput value={offset} onChangeText={setOffset} keyboardType="numbers-and-punctuation"
+                style={{ backgroundColor: theme.surfaceAlt, borderRadius:12, paddingHorizontal:14, paddingVertical:12, color: theme.text, fontSize:15 }} />
+            </View>
+            <View style={{ flex:1 }}>
+              <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Duration (min)</Text>
+              <TextInput value={duration} onChangeText={setDuration} keyboardType="numbers-and-punctuation"
+                style={{ backgroundColor: theme.surfaceAlt, borderRadius:12, paddingHorizontal:14, paddingVertical:12, color: theme.text, fontSize:15 }} />
+            </View>
+          </View>
+          <Text style={{ color: theme.muted, fontSize:12, lineHeight:18, marginTop:8, marginBottom:12 }}>
+            Negative offsets mean “before the anchor”. Example: −15 with Work start means 15 minutes before your shift.
+          </Text>
+          <PrimaryButton label="Add routine" onPress={() => void submitRoutine()} />
+        </Card>
+      ) : null}
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ review ───────────────
+
+cat > app/review.tsx << 'EOF'
+import { useState } from 'react';
+import { Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { addDaysISO, formatDateShort, weekStartISO } from '@/domain/dates';
+import { buildWeeklySummary } from '@/domain/briefing';
+import { Card, Chip, Header, PrimaryButton, Screen, SectionTitle, TextField } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+export default function ReviewScreen() {
+  const theme = useTheme();
+  const profile = useLifeOS(s => s.profile);
+  const tasks = useLifeOS(s => s.tasks);
+  const goals = useLifeOS(s => s.goals);
+  const routines = useLifeOS(s => s.routines);
+  const logs = useLifeOS(s => s.routineLogs);
+  const overrides = useLifeOS(s => s.shiftOverrides);
+  const reviews = useLifeOS(s => s.reviews);
+  const saveReview = useLifeOS(s => s.saveReview);
+  const [wins, setWins] = useState('');
+  const [challenges, setChallenges] = useState('');
+  const [lessons, setLessons] = useState('');
+  const [priority1, setPriority1] = useState('');
+  const [priority2, setPriority2] = useState('');
+  const [priority3, setPriority3] = useState('');
+  const [saved, setSaved] = useState(false);
+  if (!profile) return null;
+  const weekStart = weekStartISO();
+  const weekEnd = addDaysISO(weekStart, 6);
+  const nextPriorities = [priority1, priority2, priority3];
+  const summary = buildWeeklySummary({ profile, tasks, goals, routines, logs, overrides, weekStart, nextPriorities });
+  const completed = tasks.filter(t => t.completedAt && t.completedAt.slice(0,10) >= weekStart && t.completedAt.slice(0,10) <= weekEnd).length;
+  const activeGoals = goals.filter(g => g.status === 'active').length;
+  const inbox = tasks.filter(t => t.status === 'inbox').length;
+  const submit = async () => {
+    await saveReview({ wins, challenges, lessons, nextPriorities });
+    setWins(''); setChallenges(''); setLessons(''); setPriority1(''); setPriority2(''); setPriority3(''); setSaved(true);
+  };
+  return (
+    <Screen>
+      <Header title="Weekly review" subtitle={`Week of ${formatDateShort(weekStart)}`} right={<Chip label="Close" onPress={() => router.back()} />} />
+      <Card>
+        <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:8 }}>This week at a glance</Text>
+        <View style={{ flexDirection:'row', justifyContent:'space-between', marginBottom:6 }}>
+          <Text style={{ color: theme.text }}>Tasks completed</Text>
+          <Text style={{ color: theme.text, fontWeight:'600' }}>{completed}</Text>
+        </View>
+        <View style={{ flexDirection:'row', justifyContent:'space-between', marginBottom:6 }}>
+          <Text style={{ color: theme.text }}>Active goals</Text>
+          <Text style={{ color: theme.text, fontWeight:'600' }}>{activeGoals}</Text>
+        </View>
+        <View style={{ flexDirection:'row', justifyContent:'space-between', marginBottom:10 }}>
+          <Text style={{ color: theme.text }}>Inbox items</Text>
+          <Text style={{ color: theme.text, fontWeight:'600' }}>{inbox}</Text>
+        </View>
+        <Text style={{ color: theme.muted, fontSize:13, lineHeight:20, backgroundColor: theme.surfaceAlt, borderRadius:12, padding:12 }}>{summary}</Text>
+      </Card>
+      <SectionTitle>What went well?</SectionTitle>
+      <TextField value={wins} onChangeText={setWins} placeholder="One thing you want to keep" multiline />
+      <SectionTitle>What was hard?</SectionTitle>
+      <TextField value={challenges} onChangeText={setChallenges} placeholder="No judgement. Just information." multiline />
+      <SectionTitle>What did you learn?</SectionTitle>
+      <TextField value={lessons} onChangeText={setLessons} placeholder="What should next week do differently?" multiline />
+      <SectionTitle>Next week’s three priorities</SectionTitle>
+      <TextField label="Priority 1" value={priority1} onChangeText={setPriority1} placeholder="The one thing that matters most" />
+      <TextField label="Priority 2" value={priority2} onChangeText={setPriority2} />
+      <TextField label="Priority 3" value={priority3} onChangeText={setPriority3} />
+      <PrimaryButton label="Save review" onPress={() => void submit()} />
+      {saved ? <Text style={{ color: theme.primary, fontSize:13, textAlign:'center', marginTop:10 }}>Review saved. Next week’s three priorities are in your notes.</Text> : null}
+      {reviews.length > 0 ? (
+        <>
+          <SectionTitle>Past reviews</SectionTitle>
+          {reviews.slice(0, 4).map(review => (
+            <Card key={review.id}>
+              <Text style={{ color: theme.text, fontWeight:'700', fontSize:14 }}>Week of {formatDateShort(review.weekStart)}</Text>
+              <Text style={{ color: theme.muted, fontSize:13, lineHeight:19, marginTop:6 }}>{review.summary}</Text>
+            </Card>
+          ))}
+        </>
+      ) : null}
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ notes ───────────────
+
+cat > app/notes.tsx << 'EOF'
+import { useState } from 'react';
+import { Alert, Pressable, Text, TextInput, View } from 'react-native';
+import { router } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import type { NoteKind } from '@/types';
+import { Badge, Card, Chip, EmptyState, Header, PrimaryButton, Screen, SectionTitle } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+const NOTE_KINDS: { value: NoteKind; label: string }[] = [
+  { value:'idea', label:'Idea' }, { value:'reference', label:'Reference' },
+  { value:'concern', label:'Concern' }, { value:'question', label:'Question' },
+];
+export default function NotesScreen() {
+  const theme = useTheme();
+  const notes = useLifeOS(s => s.notes);
+  const addNote = useLifeOS(s => s.addNote);
+  const deleteNote = useLifeOS(s => s.deleteNote);
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [kind, setKind] = useState<NoteKind>('idea');
+  const submit = async () => {
+    if (!title.trim()) { Alert.alert('Title needed', 'Give the note a short name.'); return; }
+    await addNote({ title, body, kind });
+    setTitle(''); setBody('');
+  };
+  return (
+    <Screen>
+      <Header title="Notes" subtitle="Ideas, references, concerns and questions." right={<Chip label="Close" onPress={() => router.back()} />} />
+      <Card>
+        <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Quick note</Text>
+        <TextInput value={title} onChangeText={setTitle} placeholder="Title" placeholderTextColor={theme.muted}
+          style={{ backgroundColor: theme.surfaceAlt, borderRadius:12, paddingHorizontal:14, paddingVertical:12, color: theme.text, fontSize:15, marginBottom:10 }} />
+        <TextInput value={body} onChangeText={setBody} placeholder="Details (optional)" placeholderTextColor={theme.muted} multiline
+          style={{ backgroundColor: theme.surfaceAlt, borderRadius:12, paddingHorizontal:14, paddingVertical:12, color: theme.text, fontSize:14, minHeight:80, textAlignVertical:'top', marginBottom:10 }} />
+        <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:12 }}>
+          {NOTE_KINDS.map(item => <Chip key={item.value} label={item.label} selected={kind === item.value} onPress={() => setKind(item.value)} />)}
+        </View>
+        <PrimaryButton label="Save note" onPress={() => void submit()} />
+      </Card>
+      <SectionTitle>Saved notes</SectionTitle>
+      {notes.length === 0 ? (
+        <Card><EmptyState icon="document-text-outline" title="No notes yet" body="Use notes for thoughts that are not tasks yet." /></Card>
+      ) : (
+        notes.map(note => (
+          <Card key={note.id}>
+            <View style={{ flexDirection:'row', justifyContent:'space-between', alignItems:'flex-start', gap:10 }}>
+              <Text style={{ color: theme.text, fontSize:15, fontWeight:'700', flex:1 }}>{note.title}</Text>
+              <Badge label={note.kind} />
+            </View>
+            {note.body ? <Text style={{ color: theme.muted, fontSize:14, lineHeight:20, marginTop:6 }}>{note.body}</Text> : null}
+            <Pressable onPress={() => void deleteNote(note.id)} style={{ marginTop:10, alignSelf:'flex-start' }}>
+              <Text style={{ color: theme.danger, fontSize:13 }}>Delete</Text>
+            </Pressable>
+          </Card>
+        ))
+      )}
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ settings ───────────────
+
+cat > app/settings.tsx << 'EOF'
+import { useEffect, useState } from 'react';
+import { Alert, Text, TextInput, View } from 'react-native';
+import { router } from 'expo-router';
+import * as Sharing from 'expo-sharing';
+import { File, Paths } from 'expo-file-system';
+import { useLifeOS } from '@/store/lifeos';
+import { exportAllData } from '@/db/export';
+import { clearApiKey, getApiKey, setApiKey } from '@/ai';
+import { defaultShiftDay, validateTime } from '@/domain/shifts';
+import type { ShiftDay, ShiftPattern, ShiftType, Weekday } from '@/types';
+import { WEEKDAYS, WEEKDAY_LABELS } from '@/domain/dates';
+import { Badge, Card, Chip, Divider, GhostButton, Header, PrimaryButton, Screen, SectionTitle, SwitchRow, TextField } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+const SHIFT_TYPES: { value: ShiftType; label: string }[] = [
+  { value:'morning', label:'Morning' }, { value:'evening', label:'Evening' },
+  { value:'night', label:'Night' }, { value:'split', label:'Split' }, { value:'off', label:'Off' },
+];
+function ShiftRow({ day, value, onChange }: { day: Weekday; value: ShiftDay; onChange: (v: ShiftDay) => void; }) {
+  const theme = useTheme();
+  const setSegment = (index: number, key: 'start' | 'end', text: string) => {
+    onChange({ ...value, segments: value.segments.map((segment, i) => i === index ? { ...segment, [key]: text } : segment) });
+  };
+  return (
+    <View style={{ marginBottom:14 }}>
+      <Text style={{ color: theme.text, fontSize:14, fontWeight:'600', marginBottom:6 }}>{WEEKDAY_LABELS[day]}</Text>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:6, marginBottom:8 }}>
+        {SHIFT_TYPES.map(shift => (
+          <Chip key={shift.value} label={shift.label} selected={value.type === shift.value} onPress={() => onChange(defaultShiftDay(shift.value))} />
+        ))}
+      </View>
+      {value.type !== 'off' ? (
+        <View style={{ flexDirection:'row', gap:8 }}>
+          <View style={{ flex:1 }}>
+            <Text style={{ color: theme.muted, fontSize:10 }}>Start</Text>
+            <TextInput value={value.segments[0]?.start ?? ''} onChangeText={t => setSegment(0,'start',t)} placeholder="08:00" placeholderTextColor={theme.muted} keyboardType="numbers-and-punctuation"
+              style={{ backgroundColor: theme.surfaceAlt, borderRadius:10, paddingHorizontal:10, paddingVertical:8, color: theme.text, fontSize:14 }} />
+          </View>
+          <View style={{ flex:1 }}>
+            <Text style={{ color: theme.muted, fontSize:10 }}>End</Text>
+            <TextInput value={value.segments[0]?.end ?? ''} onChangeText={t => setSegment(0,'end',t)} placeholder="16:00" placeholderTextColor={theme.muted} keyboardType="numbers-and-punctuation"
+              style={{ backgroundColor: theme.surfaceAlt, borderRadius:10, paddingHorizontal:10, paddingVertical:8, color: theme.text, fontSize:14 }} />
+          </View>
+        </View>
+      ) : null}
+      {value.type === 'split' ? (
+        <View style={{ flexDirection:'row', gap:8, marginTop:8 }}>
+          <View style={{ flex:1 }}>
+            <Text style={{ color: theme.muted, fontSize:10 }}>Start 2</Text>
+            <TextInput value={value.segments[1]?.start ?? ''} onChangeText={t => setSegment(1,'start',t)} placeholder="18:00" placeholderTextColor={theme.muted} keyboardType="numbers-and-punctuation"
+              style={{ backgroundColor: theme.surfaceAlt, borderRadius:10, paddingHorizontal:10, paddingVertical:8, color: theme.text, fontSize:14 }} />
+          </View>
+          <View style={{ flex:1 }}>
+            <Text style={{ color: theme.muted, fontSize:10 }}>End 2</Text>
+            <TextInput value={value.segments[1]?.end ?? ''} onChangeText={t => setSegment(1,'end',t)} placeholder="23:00" placeholderTextColor={theme.muted} keyboardType="numbers-and-punctuation"
+              style={{ backgroundColor: theme.surfaceAlt, borderRadius:10, paddingHorizontal:10, paddingVertical:8, color: theme.text, fontSize:14 }} />
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+export default function SettingsScreen() {
+  const theme = useTheme();
+  const profile = useLifeOS(s => s.profile);
+  const settings = useLifeOS(s => s.settings);
+  const updateProfile = useLifeOS(s => s.updateProfile);
+  const updateAISettings = useLifeOS(s => s.updateAISettings);
+  const resetAllData = useLifeOS(s => s.resetAllData);
+  const [name, setName] = useState(profile?.name ?? '');
+  const [role, setRole] = useState(profile?.role ?? '');
+  const [careerGoal, setCareerGoal] = useState(profile?.careerGoal ?? '');
+  const [wakeTime, setWakeTime] = useState(profile?.wakeTime ?? '07:00');
+  const [bedTime, setBedTime] = useState(profile?.bedTime ?? '23:00');
+  const [pattern, setPattern] = useState<ShiftPattern>(profile?.shiftPattern ?? ({} as ShiftPattern));
+  const [model, setModel] = useState(settings.aiModel);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [hasKey, setHasKey] = useState(false);
+  useEffect(() => { void getApiKey().then(key => setHasKey(Boolean(key))); }, []);
+  if (!profile) return null;
+  const saveProfile = async () => {
+    if (!name.trim()) { Alert.alert('Name needed', 'Tell LIFEOS what to call you.'); return; }
+    if (!validateTime(wakeTime) || !validateTime(bedTime)) { Alert.alert('Check the times', 'Use 24-hour format, e.g. 07:30.'); return; }
+    await updateProfile({ name, role, careerGoal, wakeTime, bedTime });
+    Alert.alert('Profile saved');
+  };
+  const savePattern = async () => {
+    for (const day of WEEKDAYS) {
+      const value = pattern[day];
+      if (!value) continue;
+      if (value.type !== 'off') {
+        const invalid = value.segments.some(s => !validateTime(s.start) || !validateTime(s.end));
+        if (invalid) { Alert.alert('Check the shift times', `${WEEKDAY_LABELS[day]} has an invalid time. Use 24-hour format.`); return; }
+      }
+    }
+    await updateProfile({ shiftPattern: pattern });
+    Alert.alert('Weekly shift pattern saved');
+  };
+  const saveKey = async () => {
+    const key = apiKeyInput.trim();
+    if (!key) return;
+    await setApiKey(key);
+    setApiKeyInput('');
+    setHasKey(true);
+    Alert.alert('API key saved', 'It is stored securely on this device and is not included in exports.');
+  };
+  const removeKey = async () => { await clearApiKey(); setHasKey(false); Alert.alert('API key removed'); };
+  const handleExport = async () => {
+    try {
+      const data = await exportAllData();
+      const file = new File(Paths.cache, `lifeos-export-${Date.now()}.json`);
+      file.create();
+      await file.write(JSON.stringify(data, null, 2));
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(file.uri, { mimeType: 'application/json', dialogTitle: 'Export LIFEOS data' });
+      } else {
+        Alert.alert('Export ready', file.uri);
+      }
+    } catch (error) {
+      Alert.alert('Export failed', error instanceof Error ? error.message : 'Try again.');
+    }
+  };
+  const confirmDelete = () => {
+    Alert.alert('Delete all data?', 'This permanently removes your profile, tasks, goals, routines, notes, reviews and chat history from this device. It cannot be undone.',
+      [{ text:'Cancel', style:'cancel' }, {
+        text:'Delete everything', style:'destructive',
+        onPress: () => { void (async () => { await resetAllData(); router.replace('/onboarding'); })(); },
+      }]);
+  };
+  return (
+    <Screen>
+      <Header title="Settings" subtitle="Your data, your rules." right={<Chip label="Close" onPress={() => router.back()} />} />
+      <SectionTitle>Profile</SectionTitle>
+      <Card>
+        <TextField label="Name" value={name} onChangeText={setName} />
+        <TextField label="Role" value={role} onChangeText={setRole} />
+        <TextField label="Career goal" value={careerGoal} onChangeText={setCareerGoal} multiline />
+        <View style={{ flexDirection:'row', gap:10 }}>
+          <TextField label="Wake" value={wakeTime} onChangeText={setWakeTime} keyboardType="numbers-and-punctuation" style={{ flex:1 }} />
+          <TextField label="Bed" value={bedTime} onChangeText={setBedTime} keyboardType="numbers-and-punctuation" style={{ flex:1 }} />
+        </View>
+        <PrimaryButton label="Save profile" onPress={() => void saveProfile()} />
+      </Card>
+      <SectionTitle>Weekly shift pattern</SectionTitle>
+      <Card>
+        <Text style={{ color: theme.muted, fontSize:13, lineHeight:19, marginBottom:12 }}>Set each day separately. This is what makes routines shift-aware.</Text>
+        {WEEKDAYS.map(day => (
+          <ShiftRow key={day} day={day} value={pattern[day] ?? { type:'off', segments:[] }}
+            onChange={value => setPattern(current => ({ ...current, [day]: value }))} />
+        ))}
+        <PrimaryButton label="Save shift pattern" onPress={() => void savePattern()} />
+      </Card>
+      <SectionTitle>AI companion</SectionTitle>
+      <Card>
+        <SwitchRow label="Use personal context"
+          description="Include your name, priorities, goals and routine progress in AI requests. Off by default."
+          value={profile.aiContextConsent} onValueChange={value => void updateProfile({ aiContextConsent: value })} />
+        <Divider />
+        <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>Provider</Text>
+        <View style={{ flexDirection:'row', gap:8, marginBottom:14 }}>
+          <Chip label="Local coach" selected={settings.aiProvider === 'local'} onPress={() => void updateAISettings({ aiProvider: 'local' })} />
+          <Chip label="OpenAI-compatible" selected={settings.aiProvider === 'openai'} onPress={() => void updateAISettings({ aiProvider: 'openai' })} />
+        </View>
+        <TextField label="Model" value={model} onChangeText={setModel} placeholder="gpt-4o-mini" />
+        <PrimaryButton label="Save model" onPress={() => void updateAISettings({ aiModel: model })} style={{ marginBottom:14 }} />
+        <Text style={{ color: theme.muted, fontSize:11, fontWeight:'700', letterSpacing:0.6, textTransform:'uppercase', marginBottom:6 }}>API key</Text>
+        <View style={{ flexDirection:'row', alignItems:'center', gap:8, marginBottom:8 }}>
+          <Badge label={hasKey ? 'Key saved' : 'No key'} tone={hasKey ? 'primary' : 'neutral'} />
+        </View>
+        <TextField value={apiKeyInput} onChangeText={setApiKeyInput} placeholder="Paste a new key" secureTextEntry />
+        <View style={{ flexDirection:'row', gap:8 }}>
+          <PrimaryButton label="Save key" onPress={() => void saveKey()} disabled={!apiKeyInput.trim()} style={{ flex:1 }} />
+          {hasKey ? <GhostButton label="Remove" tone="danger" onPress={() => void removeKey()} style={{ flex:1 }} /> : null}
+        </View>
+        <Text style={{ color: theme.muted, fontSize:12, lineHeight:18, marginTop:10 }}>
+          The key is stored in Android Keystore-backed SecureStore. It is never written to the LIFEOS database and is excluded from exports. The local coach works offline and needs no key.
+        </Text>
+      </Card>
+      <SectionTitle>Data</SectionTitle>
+      <Card>
+        <GhostButton label="Export all data as JSON" icon="download-outline" onPress={() => void handleExport()} />
+        <View style={{ height:10 }} />
+        <GhostButton label="Delete all data" tone="danger" icon="trash-outline" onPress={confirmDelete} />
+        <Text style={{ color: theme.muted, fontSize:12, lineHeight:18, marginTop:10 }}>
+          Export includes profile, tasks, goals, milestones, routines, routine history, notes, chat history, reviews and settings. The API key is not included.
+        </Text>
+      </Card>
+      <SectionTitle>About</SectionTitle>
+      <Card>
+        <Text style={{ color: theme.text, fontSize:14, lineHeight:21 }}>LIFEOS 1.0.0 · Phase 1</Text>
+        <Text style={{ color: theme.muted, fontSize:13, lineHeight:19, marginTop:4 }}>
+          Local-first. No bank connections. No ad tracking. No financial transactions. Not a medical or financial advisor.
+        </Text>
+        <View style={{ height:10 }} />
+        <GhostButton label="Privacy policy" onPress={() => router.push('/privacy')} />
+      </Card>
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ privacy ───────────────
+
+cat > app/privacy.tsx << 'EOF'
+import { Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { Card, Chip, Header, Screen, SectionTitle } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+export default function PrivacyScreen() {
+  const theme = useTheme();
+  const sections = [
+    { title:'What LIFEOS stores', body:'Your profile, tasks, goals, milestones, routines, routine history, notes, chat history, weekly reviews and settings are stored in a local SQLite database on this device. Nothing is uploaded automatically.' },
+    { title:'AI requests', body:'If you use the local coach, your message is processed on the device. If you configure an OpenAI-compatible provider, the message you type is sent to that provider. Your profile and task context are included only when "Use personal context" is on. The API key is stored in SecureStore and is not included in exports.' },
+    { title:'What LIFEOS does not do', body:'LIFEOS does not connect to bank accounts, execute financial transactions, sell data, or include advertising trackers. It does not access other apps without Android permissions. Calendar, health and app-usage integrations are planned for Phase 3 and are not present in this build.' },
+    { title:'Your controls', body:'You can export all data as JSON, delete all data, clear chat history, and turn personal AI context on or off at any time in Settings. Deleting all data removes the local database contents and the stored API key.' },
+    { title:'Limits', body:'LIFEOS is a personal organisation tool, not a medical, legal or financial advisor. AI responses can be wrong; verify important facts. The local coach is rule-based and intentionally limited. The cloud provider is optional and depends on the provider you configure.' },
+  ];
+  return (
+    <Screen>
+      <Header title="Privacy" subtitle="Short, plain and specific." right={<Chip label="Close" onPress={() => router.back()} />} />
+      <Card style={{ backgroundColor: theme.primarySoft, borderColor: theme.primarySoft }}>
+        <Text style={{ color: theme.text, fontSize:14, lineHeight:21 }}>
+          LIFEOS is local-first. The core app works without an internet connection. AI features are optional.
+        </Text>
+      </Card>
+      {sections.map(section => (
+        <View key={section.title} style={{ marginBottom:14 }}>
+          <SectionTitle>{section.title}</SectionTitle>
+          <Text style={{ color: theme.muted, fontSize:14, lineHeight:21 }}>{section.body}</Text>
+        </View>
+      ))}
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/ roadmap ───────────────
+
+cat > app/roadmap.tsx << 'EOF'
+import { Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { Badge, Card, Chip, Header, Screen, SectionTitle } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+const PHASES = [
+  { phase:'Phase 1', status:'In this build', tone:'primary' as const, items:[
+    'Onboarding and editable profile','Home dashboard and daily briefing','Quick capture: task, goal, note',
+    'Task management with a three-priority limit','Goals with milestones and progress',
+    'Shift-aware routines and minimum days','Weekly review','Local SQLite persistence',
+    'AI companion interface with local and cloud providers'] },
+  { phase:'Phase 2', status:'Next', tone:'neutral' as const, items:[
+    'AI task classification from natural language','Daily planning with available-time input',
+    'Goal coaching and abandoned-project detection','Context-aware recommendations',
+    'Learning assistance','Intelligent weekly reports'] },
+  { phase:'Phase 3', status:'Later', tone:'neutral' as const, items:[
+    'Calendar integration and reminders','Money manager','Career manager and skills matrix',
+    'Learning roadmaps and flashcards','Business idea workspace','Health and lifestyle tracking',
+    'Digital wellness and app-usage insights','Cloud backup and sync'] },
+  { phase:'Phase 4', status:'Production', tone:'neutral' as const, items:[
+    'Automated tests and CI','Security audit','Accessibility review','Performance profiling',
+    'Play Store packaging and release'] },
+];
+export default function RoadmapScreen() {
+  const theme = useTheme();
+  return (
+    <Screen>
+      <Header title="Roadmap" subtitle="What is built, what is next, and what is deliberately absent." right={<Chip label="Close" onPress={() => router.back()} />} />
+      <Card>
+        <Text style={{ color: theme.text, fontSize:14, lineHeight:21 }}>
+          LIFEOS is being built in phases. A narrow, working system is more useful than fourteen half-built modules.
+        </Text>
+      </Card>
+      {PHASES.map(phase => (
+        <View key={phase.phase} style={{ marginBottom:14 }}>
+          <SectionTitle action={<Badge label={phase.status} tone={phase.tone} />}>{phase.phase}</SectionTitle>
+          <Card>
+            {phase.items.map((item, index) => (
+              <Text key={item} style={{ color: theme.muted, fontSize:14, lineHeight:21, marginBottom: index === phase.items.length - 1 ? 0 : 6 }}>
+                • {item}
+              </Text>
+            ))}
+          </Card>
+        </View>
+      ))}
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/task/[id] ───────────────
+
+cat > app/task/\[id\].tsx << 'EOF'
+import { useState } from 'react';
+import { Alert, Text, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { addDaysISO, todayISO } from '@/domain/dates';
+import { Chip, EmptyState, GhostButton, Header, PrimaryButton, Screen, SectionTitle, TextField } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+export default function TaskEditorScreen() {
+  const theme = useTheme();
+  const params = useLocalSearchParams<{ id: string }>();
+  const taskId = Array.isArray(params.id) ? params.id[0] : params.id;
+  const task = useLifeOS(s => s.tasks.find(item => item.id === taskId));
+  const goals = useLifeOS(s => s.goals);
+  const tasks = useLifeOS(s => s.tasks);
+  const updateTask = useLifeOS(s => s.updateTask);
+  const deleteTask = useLifeOS(s => s.deleteTask);
+  const [title, setTitle] = useState(task?.title ?? '');
+  const [notes, setNotes] = useState(task?.notes ?? '');
+  const [priority, setPriority] = useState<1|2|3|null>(task?.priority ?? null);
+  const [dueDate, setDueDate] = useState<string | null>(task?.dueDate ?? null);
+  const [goalId, setGoalId] = useState<string | null>(task?.goalId ?? null);
+  const [status, setStatus] = useState(task?.status ?? 'inbox');
+  const [makePriority, setMakePriority] = useState(task?.isPriority ?? false);
+  if (!task) {
+    return (
+      <Screen>
+        <Header title="Task" />
+        <EmptyState icon="alert-circle-outline" title="Task not found" body="It may have been deleted."
+          action={<PrimaryButton label="Back to tasks" onPress={() => router.back()} />} />
+      </Screen>
+    );
+  }
+  const date = todayISO();
+  const save = async () => {
+    if (!title.trim()) { Alert.alert('Title needed', 'Give the task a short name.'); return; }
+    if (makePriority && !task.isPriority) {
+      const count = tasks.filter(item => item.isPriority && item.scheduledFor === date && item.status !== 'done' && item.id !== task.id).length;
+      if (count >= 3) { Alert.alert('Three priorities already', 'Remove one of today’s priorities first.'); return; }
+    }
+    await updateTask(task.id, {
+      title: title.trim(), notes: notes.trim(), priority, dueDate, goalId, status,
+      isPriority: makePriority, scheduledFor: makePriority ? date : task.scheduledFor,
+    });
+    router.back();
+  };
+  const confirmDelete = () => {
+    Alert.alert('Delete task?', 'This removes the task from LIFEOS. It cannot be undone.',
+      [{ text:'Cancel', style:'cancel' }, { text:'Delete', style:'destructive',
+        onPress: () => { void deleteTask(task.id); router.back(); } }]);
+  };
+  return (
+    <Screen>
+      <Header title="Task" subtitle="Small steps are easier to start." right={<Chip label="Close" onPress={() => router.back()} />} />
+      <TextField label="Title" value={title} onChangeText={setTitle} />
+      <TextField label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional details" multiline />
+      <SectionTitle>Priority</SectionTitle>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:16 }}>
+        {([[1,'High'],[2,'Medium'],[3,'Low'],[null,'None']] as [1|2|3|null, string][]).map(([value, label]) => (
+          <Chip key={label} label={label} selected={priority === value} onPress={() => setPriority(value)} />
+        ))}
+      </View>
+      <SectionTitle>Due</SectionTitle>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:16 }}>
+        <Chip label="Today" selected={dueDate === date} onPress={() => setDueDate(date)} />
+        <Chip label="Tomorrow" selected={dueDate === addDaysISO(date, 1)} onPress={() => setDueDate(addDaysISO(date, 1))} />
+        <Chip label="Next week" selected={dueDate === addDaysISO(date, 7)} onPress={() => setDueDate(addDaysISO(date, 7))} />
+        <Chip label="None" selected={dueDate === null} onPress={() => setDueDate(null)} />
+      </View>
+      <SectionTitle>Goal</SectionTitle>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:16 }}>
+        <Chip label="None" selected={goalId === null} onPress={() => setGoalId(null)} />
+        {goals.filter(g => g.status === 'active').map(goal => (
+          <Chip key={goal.id} label={goal.title} selected={goalId === goal.id} onPress={() => setGoalId(goal.id)} />
+        ))}
+      </View>
+      <SectionTitle>Status</SectionTitle>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:16 }}>
+        {([['inbox','Inbox'],['active','Active'],['done','Done']] as const).map(([value, label]) => (
+          <Chip key={value} label={label} selected={status === value} onPress={() => setStatus(value)} />
+        ))}
+      </View>
+      <View style={{ backgroundColor: theme.surface, borderRadius:16, borderWidth:1, borderColor: theme.border, padding:12, marginBottom:16 }}>
+        <Chip label={makePriority ? "Today's priority ✓" : "Make today's priority"} selected={makePriority} onPress={() => setMakePriority(c => !c)} />
+      </View>
+      <PrimaryButton label="Save" onPress={() => void save()} />
+      <GhostButton label="Delete task" tone="danger" onPress={confirmDelete} style={{ marginTop:10 }} />
+    </Screen>
+  );
+}
+EOF
+
+# ─────────────── app/goal/[id] ───────────────
+
+cat > app/goal/\[id\].tsx << 'EOF'
+import { useState } from 'react';
+import { Alert, Text, TextInput, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useLifeOS } from '@/store/lifeos';
+import { formatDateShort } from '@/domain/dates';
+import { Badge, Checkbox, Chip, EmptyState, GhostButton, Header, PrimaryButton, ProgressBar, Screen, SectionTitle } from '@/ui/components';
+import { useTheme } from '@/ui/theme';
+export default function GoalDetailScreen() {
+  const theme = useTheme();
+  const params = useLocalSearchParams<{ id: string }>();
+  const goalId = Array.isArray(params.id) ? params.id[0] : params.id;
+  const goal = useLifeOS(s => s.goals.find(item => item.id === goalId));
+  const milestones = useLifeOS(s => s.milestones.filter(item => item.goalId === goalId));
+  const updateGoal = useLifeOS(s => s.updateGoal);
+  const deleteGoal = useLifeOS(s => s.deleteGoal);
+  const addMilestone = useLifeOS(s => s.addMilestone);
+  const toggleMilestone = useLifeOS(s => s.toggleMilestone);
+  const deleteMilestone = useLifeOS(s => s.deleteMilestone);
+  const [milestoneTitle, setMilestoneTitle] = useState('');
+  if (!goal) {
+    return (
+      <Screen>
+        <Header title="Goal" />
+        <EmptyState icon="alert-circle-outline" title="Goal not found" body="It may have been deleted."
+          action={<PrimaryButton label="Back to goals" onPress={() => router.back()} />} />
+      </Screen>
+    );
+  }
+  const confirmDelete = () => {
+    Alert.alert('Delete goal?', 'Milestones will also be removed. Tasks linked to this goal will stay, but become unlinked.',
+      [{ text:'Cancel', style:'cancel' }, {
+        text:'Delete', style:'destructive',
+        onPress: () => { void deleteGoal(goal.id); router.back(); },
+      }]);
+  };
+  const add = async () => {
+    if (!milestoneTitle.trim()) return;
+    await addMilestone(goal.id, milestoneTitle);
+    setMilestoneTitle('');
+  };
+  return (
+    <Screen>
+      <Header title="Goal" subtitle={goal.title} right={<Chip label="Close" onPress={() => router.back()} />} />
+      <View style={{ flexDirection:'row', gap:8, marginBottom:14 }}>
+        <Badge label={goal.domain} tone="primary" />
+        <Badge label={goal.horizon} />
+        {goal.targetDate ? <Badge label={formatDateShort(goal.targetDate)} /> : null}
+      </View>
+      <Text style={{ color: theme.text, fontSize:22, fontWeight:'700', lineHeight:29 }}>{goal.title}</Text>
+      {goal.description ? <Text style={{ color: theme.muted, fontSize:14, lineHeight:21, marginTop:6 }}>{goal.description}</Text> : null}
+      <View style={{ marginTop:18 }}>
+        <View style={{ flexDirection:'row', justifyContent:'space-between', marginBottom:8 }}>
+          <Text style={{ color: theme.text, fontWeight:'600' }}>Progress</Text>
+          <Text style={{ color: theme.muted }}>{goal.progress}%</Text>
+        </View>
+        <ProgressBar value={goal.progress} />
+      </View>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginTop:14 }}>
+        {[0,25,50,75,100].map(value => (
+          <Chip key={value} label={`${value}%`} selected={goal.progress === value} onPress={() => void updateGoal(goal.id, { progress: value })} />
+        ))}
+      </View>
+      <SectionTitle>Status</SectionTitle>
+      <View style={{ flexDirection:'row', flexWrap:'wrap', gap:8, marginBottom:16 }}>
+        {([['active','Active'],['paused','Paused'],['completed','Completed'],['later','Later']] as const).map(([value, label]) => (
+          <Chip key={value} label={label} selected={goal.status === value} onPress={() => void updateGoal(goal.id, { status: value })} />
+        ))}
+      </View>
+      <SectionTitle>Milestones</SectionTitle>
+      {milestones.length === 0 ? (
+        <Text style={{ color: theme.muted, fontSize:14, marginBottom:12 }}>Break the goal into a few checkpoints.</Text>
+      ) : (
+        milestones.map(milestone => (
+          <View key={milestone.id} style={{ flexDirection:'row', alignItems:'center', paddingVertical:8 }}>
+            <Checkbox checked={milestone.done} onPress={() => void toggleMilestone(milestone.id)} />
+            <Text style={{ flex:1, marginLeft:10, color: milestone.done ? theme.muted : theme.text, fontSize:14, textDecorationLine: milestone.done ? 'line-through' : 'none' }}>{milestone.title}</Text>
+            <Chip label="Remove" onPress={() => void deleteMilestone(milestone.id)} />
+          </View>
+        ))
+      )}
+      <View style={{ flexDirection:'row', gap:8, marginTop:10, marginBottom:20 }}>
+        <TextInput value={milestoneTitle} onChangeText={setMilestoneTitle} placeholder="Add a milestone" placeholderTextColor={theme.muted}
+          style={{ flex:1, backgroundColor: theme.surface, borderWidth:1, borderColor: theme.border, borderRadius:14, paddingHorizontal:14, color: theme.text, fontSize:14 }} />
+        <Chip label="Add" onPress={() => void add()} />
+      </View>
+      <GhostButton label="Delete goal" tone="danger" onPress={confirmDelete} />
+    </Screen>
+  );
+}
+EOF
+
+echo "✅ LIFEOS Phase 1 source written to $(pwd)"
+echo ""
+echo "Files created: $(find . -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.json' -o -name '*.js' \) -not -path './node_modules/*' -not -path './.expo/*' | wc -l | tr -d ' ')"
+echo ""
+echo "Next steps:"
+echo "  npx expo install --fix"
+echo "  npx expo-doctor"
+echo "  npx tsc --noEmit"
+echo "  npx expo run:android"
